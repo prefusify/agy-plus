@@ -25,7 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { dataDir, ensureDataDir } from './config.mjs';
-import { copyProgram, installedRoot, stableNodePath } from './launchd.mjs';
+import { copyProgram, installedRoot } from './launchd.mjs';
 import { powershell, psQuote, system32 } from './winshell.mjs';
 
 export const TASK_NAME = 'agy-plus';
@@ -35,19 +35,28 @@ export const location = () => `Task Scheduler, task "${TASK_NAME}"`;
 export const opensslConfigFile = () => path.win32.join(dataDir(), 'openssl.cnf');
 export const runtimeDir = () => path.win32.join(dataDir(), 'runtime');
 
-/** Copy the running node.exe into the data directory. Returns the path the task should run. */
+/**
+ * Copy the running node.exe into the data directory. Returns the path the task should run.
+ * Windows may keep the old copy locked for a moment after the old daemon ended, so the
+ * replacement is tried for a few seconds. Throws when it cannot be done.
+ */
 function privateNode() {
   const target = path.win32.join(runtimeDir(), 'node.exe');
   if (path.win32.resolve(process.execPath).toLowerCase() === target.toLowerCase()) return target;
-  try {
-    fs.mkdirSync(runtimeDir(), { recursive: true });
-    const staging = `${target}.new`;
-    fs.copyFileSync(process.execPath, staging);
-    fs.renameSync(staging, target);
-    return target;
-  } catch {
-    // An older copy may still be running; the installed node is the next best choice.
-    return stableNodePath();
+  fs.mkdirSync(runtimeDir(), { recursive: true });
+  const staging = `${target}.new`;
+  fs.copyFileSync(process.execPath, staging);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.renameSync(staging, target);
+      return target;
+    } catch (err) {
+      if (attempt >= 20) {
+        fs.rmSync(staging, { force: true });
+        throw new Error(`could not replace ${target}: ${err.message}`);
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    }
   }
 }
 
@@ -107,11 +116,6 @@ export async function isLoaded() {
   return result.ok && result.stdout.trim() === 'yes';
 }
 
-/**
- * Stop the daemon and remove the task. Unlike launchd, Task Scheduler gives the daemon no
- * chance to clear its variables: the caller does that (uninstall), or the next daemon takes
- * them over (install).
- */
 /** A friendlier text for the errors of Task Scheduler. Exported for the tests. */
 export function explainTaskError(stderr) {
   const text = String(stderr || '').trim();
@@ -123,6 +127,11 @@ export function explainTaskError(stderr) {
   return text;
 }
 
+/**
+ * Stop the daemon and remove the task. Unlike launchd, Task Scheduler gives the daemon no
+ * chance to clear its variables: the caller does that (uninstall), or the next daemon takes
+ * them over (install).
+ */
 export async function unload() {
   const result = await powershell(buildRemoveScript({ root: installedRoot() }), { timeout: 60000 });
   const said = result.stdout.trim();
@@ -134,8 +143,14 @@ export async function load({ home = process.env.AGY_PLUS_HOME || '' } = {}) {
   const root = copyProgram();
   ensureDataDir();
   if (!fs.existsSync(opensslConfigFile())) fs.writeFileSync(opensslConfigFile(), '');
+  let node;
+  try {
+    node = privateNode();
+  } catch (err) {
+    return { ok: false, stderr: err.message, plist: location(), root };
+  }
   const action = buildAction({
-    node: privateNode(),
+    node,
     script: path.win32.join(root, 'bin', 'agy-plus.mjs'),
     opensslConfig: opensslConfigFile(),
     home,

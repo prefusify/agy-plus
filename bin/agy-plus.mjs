@@ -78,7 +78,8 @@ function emergencyClear() {
     try {
       if (process.platform === 'win32') {
         const script = `if ([Environment]::GetEnvironmentVariable('${name}', 'User') -eq '${value}') { [Environment]::SetEnvironmentVariable('${name}', $null, 'User') }`;
-        execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 15000, windowsHide: true });
+        const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 15000, windowsHide: true });
       } else {
         const current = execFileSync('/bin/launchctl', ['getenv', name], { encoding: 'utf8', timeout: 5000 }).trim();
         if (current === value) execFileSync('/bin/launchctl', ['unsetenv', name], { timeout: 5000 });
@@ -292,6 +293,11 @@ async function cmdStatus() {
   const state = await apiGet(config.ports.devui, `${API_PREFIX}state.json`);
   if (!state) {
     console.log('could not read the state from the daemon');
+    if (process.platform === 'win32') {
+      const { tasklist } = await import('../src/winshell.mjs');
+      const own = (await tasklist())?.find((p) => p.pid === process.pid);
+      if (own && own.session === 0) console.log('(it answers only programs in your desktop session; this one runs over SSH or as a service)');
+    }
     return;
   }
   const client = !state.app.installed

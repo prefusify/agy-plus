@@ -218,8 +218,24 @@ export async function clientState(appPath) {
   state.lsStartedAt = ls.started;
   const arg = /--cloud_code_endpoint[= ](\S+)/.exec(ls.command);
   state.endpointArg = arg ? arg[1].replace(/^"|"$/g, '') : null;
-  state.env = (await processEnv(ls.pid, ls.started)) || {};
+  // When the environment cannot be read (a security program may block the routine), take the
+  // values the user environment has now: a client is then rather restarted once too often than
+  // left pointing at ports that nobody listens on after an uninstall.
+  state.env = (await processEnv(ls.pid, ls.started)) || (await userEnv());
   return state;
+}
+
+/** Our variables as the user environment has them now: { NAME: value }. */
+async function userEnv(runner = windowsRunner()) {
+  const env = {};
+  for (const name of Object.values(ENV_NAMES)) {
+    try {
+      env[name] = await runner.get(name);
+    } catch {
+      env[name] = '';
+    }
+  }
+  return env;
 }
 
 /**
@@ -251,27 +267,16 @@ export async function restartClient(appPath, { runner = windowsRunner() } = {}) 
   let method = 'not-running';
   const running = await mainPids();
   if (running.length > 0) {
-    // Without /F, taskkill asks the windows of the process to close, as a click on X would.
+    // Without /F, taskkill asks the windows of the process to close, as a click on X would. The
+    // app is never killed: it may be waiting for the user (unsaved work, a running agent), and
+    // the macOS version does not kill it either.
     method = 'close';
     for (const pid of running) await run(system32('taskkill.exe'), ['/PID', String(pid)]);
-    let quit = await waitForExit(10000);
-    if (!quit) {
-      method = 'kill';
-      for (const pid of await mainPids()) await run(system32('taskkill.exe'), ['/F', '/T', '/PID', String(pid)]);
-      quit = await waitForExit(15000);
-    }
-    if (!quit) return { ok: false, error: 'the app did not quit' };
+    if (!(await waitForExit(20000))) return { ok: false, error: 'the app did not quit' };
     await sleep(800);
   }
 
-  const current = {};
-  for (const name of Object.values(ENV_NAMES)) {
-    try {
-      current[name] = await runner.get(name);
-    } catch {
-      current[name] = '';
-    }
-  }
+  const current = await userEnv(runner);
   const started = await new Promise((resolve) => {
     try {
       const child = spawn(mainExecutable(appPath, 'win32'), [], {

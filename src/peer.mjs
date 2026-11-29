@@ -15,7 +15,9 @@
 // desktop session as agy-plus count as ours: another user cannot start a program in our
 // session. Session 0 holds the services and SSH logins of every user, so a daemon that runs
 // there has nobody it can trust and refuses every request. (The login item starts it in the
-// user's desktop session.)
+// user's desktop session.) The owner of a process is not compared: a program started in our
+// session with the password of another account (runas) counts as ours, as everything else
+// in the session does.
 //
 // There are two cases:
 //
