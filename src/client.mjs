@@ -1,10 +1,14 @@
 // What we can learn about the Antigravity app on this machine, and how to restart it.
 // Every command is run with execFile and fixed arguments; nothing is passed through a shell.
+// This file is the macOS part; client-windows.mjs is the Windows part.
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import * as windows from './client-windows.mjs';
 import { ENV_NAMES } from './env.mjs';
+
+const onWindows = () => process.platform === 'win32';
 
 function run(file, args, options = {}) {
   return new Promise((resolve) => {
@@ -24,6 +28,7 @@ async function plistValue(appPath, key) {
 
 /** { installed, version, bundleId } */
 export async function appInfo(appPath) {
+  if (onWindows()) return windows.appInfo(appPath);
   if (!fs.existsSync(appPath)) return { installed: false, version: null, bundleId: null };
   return {
     installed: true,
@@ -59,6 +64,7 @@ export function envFromPs(text, name) {
  * { running, lsPid, lsStartedAt, endpointArg, env: { CLOUD_CODE_URL, AICODE_ENDPOINT_URL } }
  */
 export async function clientState(appPath) {
+  if (onWindows()) return windows.clientState(appPath);
   const state = { running: false, lsPid: null, lsStartedAt: null, endpointArg: null, env: {} };
   const list = await processes();
   const mainPrefix = `${path.join(appPath, 'Contents', 'MacOS')}/`;
@@ -82,6 +88,7 @@ export async function clientState(appPath) {
 
 /** Quit the app (if it runs), wait for it to exit, start it again. */
 export async function restartClient(appPath) {
+  if (onWindows()) return windows.restartClient(appPath);
   const info = await appInfo(appPath);
   if (!info.installed) return { ok: false, error: 'app not found' };
   const mainPrefix = `${path.join(appPath, 'Contents', 'MacOS')}/`;

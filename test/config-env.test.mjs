@@ -56,7 +56,8 @@ test('the config is stored in the data directory, readable by the user only', (t
   saveConfig({ ...loadConfig(), flags: { a: true }, flagsChangedAt: 42 });
   assert.deepEqual(loadConfig().flags, { a: true });
   assert.equal(loadConfig().flagsChangedAt, 42);
-  assert.equal(fs.statSync(files.config()).mode & 0o777, 0o600);
+  // Windows has no such modes; the data directory is in the user's profile.
+  if (process.platform !== 'win32') assert.equal(fs.statSync(files.config()).mode & 0o777, 0o600);
   // A config file of an older version keeps its settings and loses the port that is gone.
   fs.writeFileSync(files.config(), JSON.stringify({ flags: { b: true }, ports: { cloudcode: 50001, aicode: 50002, ui: 50003, devui: 50004 } }));
   assert.deepEqual(loadConfig().flags, { b: true });

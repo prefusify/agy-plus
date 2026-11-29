@@ -6,14 +6,14 @@
 
 ![The AGY Plus page in Antigravity Settings](assets/settings-en.png)
 
-Public builds of Antigravity omit several everyday quality-of-life components (such as the context window ring and model rate cards) and gate many useful capabilities behind server-side experiment flags. `agy-plus` runs quietly on your Mac and embeds an **AGY Plus** page straight into Antigravity's native Settings window so you can turn enhancements and hidden features on in one place.
+Public builds of Antigravity omit several everyday quality-of-life components (such as the context window ring and model rate cards) and gate many useful capabilities behind server-side experiment flags. `agy-plus` runs quietly on your computer and embeds an **AGY Plus** page straight into Antigravity's native Settings window so you can turn enhancements and hidden features on in one place.
 
 - **No app bundle modification**: Uses native environment variables supported by Antigravity's language server. Code signing stays intact and nothing needs re-patching after app updates.
 - **No root certificates or HTTPS MITM**: Connects cleanly through local endpoint overrides without intercepting system-wide HTTPS traffic.
 - **Runs locally with zero dependencies**: Binds strictly to `127.0.0.1`. Only the optional "Estimated costs" feature makes a periodic request to download the public price list from `models.dev`.
 - **Leaves the `agy` CLI untouched**: Identifies traffic by `User-Agent` so only desktop app requests are enhanced while CLI requests pass through unchanged.
 
-macOS only (tested on Antigravity 2.35.0 – 2.35.2).
+Supports macOS (tested on Antigravity 2.35.0 – 2.35.2) and Windows (tested on Windows 11 x64 with Antigravity 2.36.0).
 
 > [!NOTE]
 > Experimental features are unreleased and may be unstable or stop working after client updates. Overriding server-supplied configuration may not comply with Google's Terms of Service — use at your own risk. This project is not affiliated with Google.
@@ -65,7 +65,7 @@ The settings page also organizes curated experiment flags that have been tested 
 | **Usage and costs** | Token usage per reply | Adds a `$` button below each reply showing input, cache read, and output tokens |
 | **Plugin marketplace** | Plugin ranking and categories | Adds category filters and popularity sorting to the plugin marketplace |
 | | Plugin user counts | Shows active user counts on marketplace plugin cards |
-| **Computer use** | Computer use | Lets the agent delegate macOS app control to a subagent (restart twice after enabling, then grant Accessibility & Screen Recording permissions) |
+| **Computer use** | Computer use | Lets the agent delegate macOS app control to a subagent (restart twice after enabling, then grant Accessibility & Screen Recording permissions; tested on macOS only) |
 | | Computer use: take over the screen | Allows the computer-use subagent to control mouse, keyboard, and full screen after confirmation (touching the Mac stops it immediately) |
 
 > - **Builtin skills toggles**: The settings page also lists builtin skill folders under `~/.gemini/antigravity/builtin/skills` (such as `antigravity_guide`) so you can turn individual skills off to save prompt context; turning off the master switch or uninstalling restores them automatically from backup.
@@ -75,7 +75,7 @@ The settings page also organizes curated experiment flags that have been tested 
 
 ## Installation
 
-### One-Step Install (Recommended)
+### macOS: One-Step Install (Recommended)
 
 Open **Terminal** and run:
 
@@ -102,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/prefusify/agy-plus/main/install.sh 
 curl -fsSL https://raw.githubusercontent.com/prefusify/agy-plus/main/install.sh | bash -s -- uninstall --purge
 ```
 
-### Install from Source
+### macOS: Install from Source
 
 Requires Node.js 18 or later:
 
@@ -112,7 +112,53 @@ cd agy-plus
 node bin/agy-plus.mjs install
 ```
 
-`install` copies the app to `~/Library/Application Support/agy-plus/app`, loads the `dev.agy-plus.daemon` LaunchAgent, and sets the session environment variables. Re-run `install` after editing source files. You can also run `npm link` in the repo to use the `agy-plus` CLI globally:
+`install` copies the app to `~/Library/Application Support/agy-plus/app`, loads the `dev.agy-plus.daemon` LaunchAgent, and sets the session environment variables. Re-run `install` after editing source files.
+
+### Windows: One-Step Install (Recommended)
+
+Open **PowerShell** (a normal window; administrator rights are not needed) and run:
+
+```powershell
+irm https://raw.githubusercontent.com/prefusify/agy-plus/main/install.ps1 | iex
+```
+
+Once finished, **quit Antigravity and open it again from the Start menu or the taskbar**, open **Settings**, and select **AGY Plus** at the bottom of the left sidebar. Do not start Antigravity from a terminal that was open before the install: it does not have the new environment variables.
+
+- **Self-contained runtime**: If the computer doesn't have Node.js 18+, the script downloads the official Node.js 24.22.3 from `nodejs.org`, verifies its SHA-256 checksum, and stores it inside `agy-plus`'s own data folder, `%LOCALAPPDATA%\agy-plus`. Nothing is installed system-wide.
+- **How it runs**: A Task Scheduler task named `agy-plus` starts it in the background at login, without a window. The install copies `node.exe` into the data folder, so upgrading or removing the system's Node later does not affect it.
+- **Updating**: Re-run the install command above. It restarts the background daemon (any reply currently streaming will be interrupted).
+- **Proxy users**: as on macOS, the local forwarder does not read the Windows proxy settings. If you need a proxy to reach Google, turn on your proxy tool's **TUN mode**.
+
+Check status or uninstall:
+
+```powershell
+# Check daemon and feature status
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/prefusify/agy-plus/main/install.ps1))) status
+
+# Uninstall (keeps your config.json)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/prefusify/agy-plus/main/install.ps1))) uninstall
+
+# Uninstall and delete all settings & logs
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/prefusify/agy-plus/main/install.ps1))) uninstall --purge
+```
+
+Uninstall from your own desktop: when the variables are cleared, Windows tells only the Explorer of the desktop session the command runs in. After an uninstall over SSH or another remote shell, Explorer keeps the old values until you sign out and in again.
+
+### Windows: Install from Source
+
+Requires Node.js 18 or later and Git. In a normal PowerShell window, run:
+
+```powershell
+git clone https://github.com/prefusify/agy-plus.git
+cd agy-plus
+node bin\agy-plus.mjs install
+```
+
+`install` copies the program and a copy of `node.exe` to `%LOCALAPPDATA%\agy-plus`, registers the Task Scheduler task `agy-plus`, and sets the user environment variables. Re-run `install` after editing source files.
+
+### Commands
+
+You can run `npm link` in the repo to use the `agy-plus` CLI globally:
 
 | Command | Description |
 | --- | --- |
@@ -145,13 +191,13 @@ Antigravity's language server fetches experiment flags from `daily-cloudcode-pa.
 Antigravity ──HTTP──▶ agy-plus (127.0.0.1:47931 / 47932) ──HTTPS──▶ Google
 ```
 
-- Once its local ports are listening, the daemon sets those variables in your macOS login session via `launchctl setenv`.
+- Once its local ports are listening, the daemon sets those variables in your login session: with `launchctl setenv` on macOS; on Windows in the user environment (`HKCU\Environment`), and it tells Explorer, so every program started from the Start menu, the taskbar, or a shortcut gets them.
 - In `listExperiments` and `fetchConfig` responses, only your selected boolean flags are overridden; when template overrides are enabled, `fetchAvailableModels` responses have the declared template targets applied; all other fields stay untouched. If rewriting ever fails, the original response passes through unchanged.
 - Every other request (including chat streams) is piped straight through without buffering or logging.
 
 ### 2. Settings Page & UI Script Injection (Port 47933)
 
-The **AGY Plus** settings page, **Context usage indicator**, **Estimated costs**, and **Chinese interface** all patch the client's frontend bundle (`main.js`). Rather than modifying `/Applications/Antigravity.app`, `agy-plus` uses a third native environment variable, `AGY_DEV_UI_URL`:
+The **AGY Plus** settings page, **Context usage indicator**, **Estimated costs**, and **Chinese interface** all patch the client's frontend bundle (`main.js`). Rather than modifying the app's installation folder, `agy-plus` uses a third native environment variable, `AGY_DEV_UI_URL`:
 
 - The daemon serves the client's UI assets on `127.0.0.1:47933`, reading them directly from the installed language server binary and appending `agy-plus`'s components to `main.js` in memory.
 - Each patch locates its target by AST/code shape rather than minified variable names. If a client update changes one shape, only that patch is skipped (with a warning in Settings) while everything else keeps working.
@@ -161,7 +207,8 @@ The **AGY Plus** settings page, **Context usage indicator**, **Estimated costs**
 Because your auth tokens and conversation traffic pass through the local forwarder:
 
 - **Loopback only**: All ports bind strictly to `127.0.0.1`. Upstream connections always use HTTPS with standard certificate verification. Logs record lifecycle events only — never headers or bodies.
-- **Same-user & same-origin protection**: The settings API on port 47933 uses `lsof` to verify that the connecting process (and any process connected to the language server) belongs to your macOS UID, blocking other local users on a shared Mac. It also enforces `Host` checks, requires `Sec-Fetch-Site: same-origin`, and rejects requests with an `Origin` header so websites in your browser cannot read or change your settings.
+- **Same-user & same-origin protection**: The settings API on port 47933 looks up the connecting process (and any process connected to the language server) and answers only your own programs, blocking other local users on a shared computer. On macOS it checks the UID with `lsof`; on Windows it uses `netstat` and `tasklist` and trusts only processes in the daemon's desktop session (another user cannot start programs in your session). It also enforces `Host` checks, requires `Sec-Fetch-Site: same-origin`, and rejects requests with an `Origin` header so websites in your browser cannot read or change your settings.
+- **How it runs on Windows**: the login task starts Node with `conhost --headless`, so no console window opens, and needs no administrator rights. The task checks every minute and starts the daemon again within a minute if it stops unexpectedly.
 
 ---
 
@@ -191,17 +238,23 @@ While `AGY_DEV_UI_URL` is set, Antigravity loads its frontend assets from `agy-p
   ```bash
   launchctl unsetenv CLOUD_CODE_URL AICODE_ENDPOINT_URL AGY_DEV_UI_URL
   ```
+  On Windows, run this in PowerShell (it also tells Explorer):
+  ```powershell
+  'CLOUD_CODE_URL','AICODE_ENDPOINT_URL','AGY_DEV_UI_URL' | ForEach-Object { [Environment]::SetEnvironmentVariable($_, $null, 'User') }
+  ```
 </details>
 
 <details>
 <summary><b>3. After stopping or uninstalling, the <code>agy</code> CLI says <code>plan model not specified</code></b></summary>
 
-Because session variables are inherited by Terminal windows, the `agy` CLI also routes through `agy-plus` while it runs (and is passed through unchanged via its `User-Agent: antigravity/cli/…`).
+Because session variables are inherited by terminal windows, the `agy` CLI also routes through `agy-plus` while it runs (and is passed through unchanged via its `User-Agent: antigravity/cli/…`).
 After you stop or uninstall `agy-plus`, **already-open Terminal windows** still hold the old environment variables. Quit and reopen Terminal completely, or run:
 
 ```bash
 unset CLOUD_CODE_URL AICODE_ENDPOINT_URL AGY_DEV_UI_URL
 ```
+
+In Windows PowerShell the same is `Remove-Item Env:CLOUD_CODE_URL, Env:AICODE_ENDPOINT_URL, Env:AGY_DEV_UI_URL`.
 </details>
 
 <details>
@@ -214,7 +267,7 @@ It was removed because it frequently stopped after one or two pings, and any pin
 
 ## Files & Development
 
-All runtime data lives in `~/Library/Application Support/agy-plus/`:
+All runtime data lives in the data directory: `~/Library/Application Support/agy-plus/` on macOS, `%LOCALAPPDATA%\agy-plus\` on Windows.
 
 | Path | Purpose |
 | --- | --- |
@@ -225,7 +278,14 @@ All runtime data lives in `~/Library/Application Support/agy-plus/`:
 | `daemon.log` | Daemon event log |
 | `app/` & `runtime/` | Installed program copy and standalone Node.js runtime |
 
-The LaunchAgent plist is `~/Library/LaunchAgents/dev.agy-plus.daemon.plist`.
+On macOS the LaunchAgent plist is `~/Library/LaunchAgents/dev.agy-plus.daemon.plist`; on Windows the login item is the Task Scheduler task `agy-plus`.
+
+### Known Limitations on Windows
+
+- **The variables stay after a restart of the computer**: Windows keeps user environment variables in the registry. The daemon starts at login and serves them again; if it cannot start, Antigravity cannot reach its servers. Run the uninstall command, or the commands in FAQ 2, to recover.
+- Tested on x64 only; Windows on ARM is untested.
+- The app is looked for where the per-user installer puts it (`%LOCALAPPDATA%\Programs\Antigravity`). If it is installed elsewhere, set `appPath` in `config.json` to the installation folder.
+- The tested versions in the curated list refer to macOS. On Windows, the AGY Plus page, the Developer settings page, and the Chinese interface are confirmed. The two computer-use features are untested on Windows.
 
 ### Running Tests
 
@@ -233,9 +293,10 @@ The LaunchAgent plist is `~/Library/LaunchAgents/dev.agy-plus.daemon.plist`.
 npm test
 ```
 
-The test suite runs completely isolated in memory and temporary folders — it never calls `launchctl`, touches your real settings directory, or makes network requests.
+The test suite runs completely isolated in memory and temporary folders — it never calls `launchctl`, changes the registry or Task Scheduler, touches your real settings directory, or makes network requests. It runs on macOS and Windows.
 
 - **Forwarding & rewriting**: [`src/forward.mjs`](src/forward.mjs) (HTTP proxy & title prompt rewrite), [`src/patch.mjs`](src/patch.mjs) (flag & per-model template patching), [`src/skills.mjs`](src/skills.mjs) (builtin skill folder manager), [`src/daemon.mjs`](src/daemon.mjs) (daemon lifecycle)
+- **System-specific parts**: [`src/platform.mjs`](src/platform.mjs) (installation paths), [`src/env.mjs`](src/env.mjs) (login-session variables), [`src/peer.mjs`](src/peer.mjs) (caller check), [`src/client.mjs`](src/client.mjs) & [`src/client-windows.mjs`](src/client-windows.mjs) (inspecting and restarting the client), [`src/launchd.mjs`](src/launchd.mjs) & [`src/taskscheduler.mjs`](src/taskscheduler.mjs) (login item)
 - **UI injection & Settings page**: [`src/bundle.mjs`](src/bundle.mjs) (reads embedded UI assets from the language server binary), [`src/uipatch.mjs`](src/uipatch.mjs) (context indicator & cost repricer), [`src/settingspage.mjs`](src/settingspage.mjs) (`AGY Plus` settings page), [`src/uiserver.mjs`](src/uiserver.mjs) (asset server & settings API)
 - **Localization & catalog**: [`src/l10n.mjs`](src/l10n.mjs) & [`src/l10n/zh-CN.json`](src/l10n/zh-CN.json) (Chinese translator & string table), [`src/catalog.json`](src/catalog.json) (curated feature catalog), [`tools/l10n-candidates.mjs`](tools/l10n-candidates.mjs) (scans updated client bundles for untranslated strings)
 

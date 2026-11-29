@@ -24,11 +24,12 @@ import {
   saveState,
 } from './config.mjs';
 import { findUiBundle } from './bundle.mjs';
-import { allOurEnv, applyEnv, clearEnv, launchctlRunner, ourEnv, ourUiEnv, readEnv } from './env.mjs';
+import { allOurEnv, applyEnv, clearEnv, ourEnv, ourUiEnv, readEnv, sessionEnvRunner } from './env.mjs';
 import { PING_PATH, createForwarder } from './forward.mjs';
 import { loadDictionary } from './l10n.mjs';
 import { BUILTIN_TEMPLATES, MODELS_KIND, effectiveTemplates, isValidFlagName } from './patch.mjs';
 import { createPeerCheck } from './peer.mjs';
+import { languageServerCandidates } from './platform.mjs';
 import { createPriceStore } from './prices.mjs';
 import { createSkillManager, isValidSkillName } from './skills.mjs';
 import { PART_COSTS, PART_INDICATOR, PART_L10N, PART_SETTINGS } from './uipatch.mjs';
@@ -200,7 +201,7 @@ export function computePending({ enabled, client, base, page = {}, wantPage = fa
  * Throws an Error with code PORT_IN_USE when a port is taken by another program.
  */
 export async function startDaemon({
-  runner = launchctlRunner(),
+  runner = sessionEnvRunner(),
   client = realClient,
   log = () => {},
   onFatal = () => {},
@@ -384,9 +385,8 @@ export async function startDaemon({
   let bundle = null;
   /** The page archive of the installed language server. Found again when that program changes. */
   function getBundle() {
-    const binDir = path.join(config.appPath, 'Contents', 'Resources', 'bin');
-    const real = path.join(binDir, 'language_server.real');
-    const file = fs.existsSync(real) ? real : path.join(binDir, 'language_server');
+    const candidates = languageServerCandidates(config.appPath);
+    const file = candidates.find((candidate) => fs.existsSync(candidate)) || candidates[candidates.length - 1];
     const stat = fs.statSync(file);
     if (!bundle || bundle.file !== file || bundle.size !== stat.size || bundle.mtimeMs !== stat.mtimeMs) {
       bundle = null;

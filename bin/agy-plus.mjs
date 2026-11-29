@@ -36,8 +36,20 @@ function fail(message) {
   process.exit(1);
 }
 
-function requireMac() {
-  if (process.platform !== 'darwin') fail('this version supports macOS only');
+function requireSupported() {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') fail('agy-plus supports macOS and Windows only');
+}
+
+/** How to clear one variable by hand, for the messages below. */
+function unsetHint(name) {
+  return process.platform === 'win32'
+    ? `[Environment]::SetEnvironmentVariable('${name}', $null, 'User')   (in PowerShell)`
+    : `launchctl unsetenv ${name}`;
+}
+
+/** --home=<dir> (the Windows login item cannot set variables) sets the data directory. */
+for (const arg of process.argv.slice(3)) {
+  if (arg.startsWith('--home=') && arg.length > 7) process.env.AGY_PLUS_HOME = arg.slice(7);
 }
 
 /**
@@ -45,8 +57,12 @@ function requireMac() {
  * that the next start of Antigravity connects directly. Uses nothing from src/.
  */
 function emergencyClear() {
-  if (process.platform !== 'darwin') return;
-  const home = process.env.AGY_PLUS_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'agy-plus');
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return;
+  const home =
+    process.env.AGY_PLUS_HOME ||
+    (process.platform === 'win32'
+      ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy-plus')
+      : path.join(os.homedir(), 'Library', 'Application Support', 'agy-plus'));
   let ports = {};
   try {
     ports = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).ports || {};
@@ -60,8 +76,13 @@ function emergencyClear() {
   };
   for (const [name, value] of Object.entries(ours)) {
     try {
-      const current = execFileSync('/bin/launchctl', ['getenv', name], { encoding: 'utf8', timeout: 5000 }).trim();
-      if (current === value) execFileSync('/bin/launchctl', ['unsetenv', name], { timeout: 5000 });
+      if (process.platform === 'win32') {
+        const script = `if ([Environment]::GetEnvironmentVariable('${name}', 'User') -eq '${value}') { [Environment]::SetEnvironmentVariable('${name}', $null, 'User') }`;
+        execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 15000, windowsHide: true });
+      } else {
+        const current = execFileSync('/bin/launchctl', ['getenv', name], { encoding: 'utf8', timeout: 5000 }).trim();
+        if (current === value) execFileSync('/bin/launchctl', ['unsetenv', name], { timeout: 5000 });
+      }
     } catch {
       // nothing more can be done here
     }
@@ -153,21 +174,23 @@ async function cmdDaemon() {
     await handle.stop();
     process.exit(0);
   };
-  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => shutdown(signal));
+  // On Windows, SIGHUP stands for the console being closed and SIGBREAK for Ctrl+Break.
+  const signals = process.platform === 'win32' ? ['SIGINT', 'SIGHUP', 'SIGBREAK'] : ['SIGTERM', 'SIGINT', 'SIGHUP'];
+  for (const signal of signals) process.on(signal, () => shutdown(signal));
 }
 
 async function cmdInstall() {
-  requireMac();
-  const launchd = await import('../src/launchd.mjs');
+  requireSupported();
+  const loginItem = await import('../src/loginitem.mjs');
   const { loadConfig } = await import('../src/config.mjs');
   const { ping } = await import('../src/daemon.mjs');
   const client = await import('../src/client.mjs');
   const config = loadConfig();
 
-  const before = await launchd.unload();
+  const before = await loginItem.unload();
   if (!before.ok) fail(`could not stop the old login item: ${before.stderr}`);
-  const loaded = await launchd.load();
-  if (!loaded.ok) fail(`launchctl could not load ${loaded.plist}: ${loaded.stderr}`);
+  const loaded = await loginItem.load();
+  if (!loaded.ok) fail(`could not register the login item (${loaded.plist}): ${loaded.stderr}`);
 
   let answer = null;
   const deadline = Date.now() + 15000;
@@ -183,27 +206,39 @@ async function cmdInstall() {
 }
 
 async function cmdUninstall(args) {
-  requireMac();
-  const launchd = await import('../src/launchd.mjs');
+  requireSupported();
+  const loginItem = await import('../src/loginitem.mjs');
   const { loadConfig, files } = await import('../src/config.mjs');
   const env = await import('../src/env.mjs');
   const client = await import('../src/client.mjs');
   const { computePending } = await import('../src/daemon.mjs');
   const { createSkillManager } = await import('../src/skills.mjs');
+  // Every module is imported before removeFiles: run from the installed copy, the files are gone
+  // after it, and Node looks for the file again even for a module it has already loaded.
+  const { tasklist } = await import('../src/winshell.mjs');
   const config = loadConfig();
   const desired = env.allOurEnv(config.ports);
 
-  const stopped = await launchd.unload();
+  const stopped = await loginItem.unload();
   if (!stopped.ok) fail(`could not stop the login item: ${stopped.stderr}`);
-  // The daemon clears its variables when it stops. Do it again in case it was not running.
-  const cleared = await env.clearEnv(env.launchctlRunner(), desired);
+  // On macOS the daemon clears its variables when it stops; on Windows it gets no chance to.
+  // Do it here in both cases, also for a daemon that was not running.
+  const cleared = await env.clearEnv(env.sessionEnvRunner(), desired);
   const restored = createSkillManager({ backupDir: files.skillsBackup() }).restoreAll();
-  launchd.removeFiles({ purge: args.includes('--purge') });
+  loginItem.removeFiles({ purge: args.includes('--purge') });
   console.log(stopped.wasLoaded ? 'Stopped agy-plus and removed the login item.' : 'The login item was not loaded; files removed.');
   if (restored.restored.length > 0) console.log(`Restored builtin skills: ${restored.restored.join(', ')}`);
   for (const [name, result] of Object.entries(cleared)) {
     if (result === 'foreign') console.log(`Note: ${name} is set by another program and was left as it is.`);
-    if (result === 'error') console.log(`Warning: could not clear ${name}. Run: launchctl unsetenv ${name}`);
+    if (result === 'error') console.log(`Warning: could not clear ${name}. Run: ${unsetHint(name)}`);
+  }
+  if (process.platform === 'win32' && Object.values(cleared).includes('cleared')) {
+    // The news of the change reaches only the desktop session it is sent from.
+    const own = (await tasklist())?.find((p) => p.pid === process.pid);
+    if (own && own.session === 0) {
+      console.log('Note: this ran outside your desktop session (over SSH, for example). Explorer keeps passing the');
+      console.log('old values to the programs it starts until you sign out and in again.');
+    }
   }
 
   const state = await client.clientState(config.appPath);
@@ -237,18 +272,18 @@ async function cmdStatus() {
   const config = loadConfig();
   console.log(`agy-plus ${VERSION}`);
   console.log(`data directory: ${dataDir()}`);
-  if (process.platform === 'darwin') {
-    const launchd = await import('../src/launchd.mjs');
-    console.log(`login item:     ${(await launchd.isLoaded()) ? 'loaded' : 'not loaded'}`);
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    const loginItem = await import('../src/loginitem.mjs');
+    console.log(`login item:     ${(await loginItem.isLoaded()) ? 'loaded' : 'not loaded'}`);
   }
   const answer = await ping(config.ports.devui);
   if (!answer) {
     console.log('daemon:         not running');
-    if (process.platform === 'darwin') {
+    if (process.platform === 'darwin' || process.platform === 'win32') {
       const env = await import('../src/env.mjs');
-      const values = await env.readEnv(env.launchctlRunner(), env.allOurEnv(config.ports));
+      const values = await env.readEnv(env.sessionEnvRunner(), env.allOurEnv(config.ports));
       for (const [name, { value, ours }] of Object.entries(values)) {
-        if (value) console.log(`WARNING: ${name}=${value}${ours ? ' still points at agy-plus. Run: launchctl unsetenv ' + name : ''}`);
+        if (value) console.log(`WARNING: ${name}=${value}${ours ? ` still points at agy-plus. Run: ${unsetHint(name)}` : ''}`);
       }
     }
     return;

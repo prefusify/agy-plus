@@ -1,4 +1,5 @@
-// Registering the daemon as a per-user login item (a launchd LaunchAgent).
+// Registering the daemon as a per-user login item on macOS (a launchd LaunchAgent).
+// copyProgram and stableNodePath are shared with the Windows version (taskscheduler.mjs).
 //
 // install copies the program into the data directory first. The login item then does not
 // depend on where the source was downloaded to, and macOS does not block it from reading
@@ -16,6 +17,7 @@ const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const COPIED = ['bin', 'src', 'package.json', 'LICENSE', 'README.md'];
 
 export const plistPath = () => path.join(os.homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
+export const location = () => plistPath();
 export const installedRoot = () => path.join(dataDir(), 'app');
 const domain = () => `gui/${process.getuid()}`;
 
@@ -66,6 +68,7 @@ ${env}</dict>
 /**
  * The path used to start node at login. A package manager's link (for example
  * /opt/homebrew/bin/node) survives an upgrade; the real path of the binary does not.
+ * (Also used on Windows by taskscheduler.mjs.)
  */
 export function stableNodePath() {
   let real;
@@ -76,7 +79,7 @@ export function stableNodePath() {
   }
   for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
     if (!path.isAbsolute(dir)) continue;
-    const candidate = path.join(dir, 'node');
+    const candidate = path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node');
     try {
       if (fs.realpathSync(candidate) === real) return candidate;
     } catch {

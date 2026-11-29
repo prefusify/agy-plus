@@ -6,7 +6,7 @@ import { API_PREFIX } from '../src/api.mjs';
 import { findUiBundle } from '../src/bundle.mjs';
 import { PING_PATH } from '../src/forward.mjs';
 import { bundleNameOf, createUiServer } from '../src/uiserver.mjs';
-import { close, fakeApp, fakePageScript, listen, request, tempHome } from './helpers.mjs';
+import { close, fakeApp, fakeLanguageServer, fakePageScript, listen, request, tempHome } from './helpers.mjs';
 
 async function setup(t, { wantIndicator = () => true, script = fakePageScript(), ...options } = {}) {
   const dir = tempHome();
@@ -16,7 +16,7 @@ async function setup(t, { wantIndicator = () => true, script = fakePageScript(),
     { name: 'jetbox.css', data: Buffer.from('body{}') },
     { name: 'voices/a b.mp3', data: Buffer.from([1, 2, 3]), store: true },
   ]);
-  const file = path.join(appPath, 'Contents', 'Resources', 'bin', 'language_server');
+  const file = fakeLanguageServer(appPath);
   const scripts = [];
   let bundle = null;
   const server = createUiServer({

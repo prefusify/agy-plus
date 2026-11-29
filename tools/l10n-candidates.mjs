@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { findUiBundle, readBundleFile } from '../src/bundle.mjs';
 import { DEFAULT_CONFIG } from '../src/config.mjs';
 import { isDictionary, isSafePattern, l10nFactory } from '../src/l10n.mjs';
+import { languageServerCandidates } from '../src/platform.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const WORD_LIST_PATH = path.join(ROOT, 'src', 'l10n', 'zh-CN.json');
@@ -671,7 +672,8 @@ if (modeAudit) {
 
 // ---- main.js extraction modes -----------------------------------------------------------
 
-const bundle = findUiBundle(path.join(appPath, 'Contents', 'Resources', 'bin', 'language_server'));
+const lsCandidates = languageServerCandidates(appPath);
+const bundle = findUiBundle(lsCandidates.find((file) => fs.existsSync(file)) || lsCandidates[lsCandidates.length - 1]);
 const source = readBundleFile(bundle, 'main.js').toString('utf8');
 
 const { strings, templates } = scanLiterals(source);

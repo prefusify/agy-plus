@@ -121,7 +121,7 @@ test('the list is downloaded, kept on disk and read again', async (t) => {
   assert.equal(store.table(), table);
   assert.equal(store.lookup('Gemini 4 Neon (XHigh)').input, 3);
   assert.equal(store.lookup('Orchestrator (Neon)'), null);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.equal(logs.length, 1);
 
   // Another process start: the same list, without a download.

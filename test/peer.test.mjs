@@ -155,7 +155,7 @@ test('a connection that cannot be a local program of the user is refused without
   assert.equal(await check(fakeSocket(50334, { localPort: undefined })), false);
   assert.equal(calls.length, 0);
   // Without a user to ask for, nothing can be looked up.
-  const nobody = createPeerCheck({ uid: null, list: async () => OWN });
+  const nobody = createPeerCheck({ platform: 'darwin', uid: null, list: async () => OWN });
   assert.equal(await nobody(fakeSocket()), false);
 });
 

@@ -160,22 +160,30 @@ export function fakePageScript({ anchor = 'contextUsageIndicator:void 0,', setti
   ].join('');
 }
 
+const fakeResources = (appPath) =>
+  process.platform === 'win32' ? path.join(appPath, 'resources') : path.join(appPath, 'Contents', 'Resources');
+
+/** The language server of an app made by fakeApp. */
+export const fakeLanguageServer = (appPath) =>
+  path.join(fakeResources(appPath), 'bin', process.platform === 'win32' ? 'language_server.exe' : 'language_server');
+
 /**
  * A directory that looks like the app as far as its programs go: a "language server" that is
  * some bytes with a page archive inside, other programs in the same folder, and app.asar.
  * `unpacked` are files below app.asar.unpacked: { 'folder/name.js': text }.
- * Returns the .app path.
+ * The layout is the one of this system (see platform.mjs). Returns the app path.
  */
 export function fakeApp(dir, files, { serverText = '', asar = 'asar', programs = {}, unpacked = {} } = {}) {
   const appPath = path.join(dir, 'Fake.app');
-  const bin = path.join(appPath, 'Contents', 'Resources', 'bin');
+  const resources = fakeResources(appPath);
+  const bin = path.join(resources, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   const padding = Buffer.from(Array.from({ length: 4096 }, (_, i) => (i * 31) % 251));
-  fs.writeFileSync(path.join(bin, 'language_server'), Buffer.concat([padding, Buffer.from(serverText), makeZip(files), padding]));
+  fs.writeFileSync(fakeLanguageServer(appPath), Buffer.concat([padding, Buffer.from(serverText), makeZip(files), padding]));
   for (const [name, text] of Object.entries(programs)) fs.writeFileSync(path.join(bin, name), text);
-  if (asar !== null) fs.writeFileSync(path.join(appPath, 'Contents', 'Resources', 'app.asar'), asar);
+  if (asar !== null) fs.writeFileSync(path.join(resources, 'app.asar'), asar);
   for (const [name, text] of Object.entries(unpacked)) {
-    const file = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked', name);
+    const file = path.join(resources, 'app.asar.unpacked', name);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text);
   }

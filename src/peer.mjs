@@ -7,8 +7,17 @@
 // looked up instead: a request is answered only when it comes from a program that runs as
 // the same user as agy-plus.
 //
-// lsof gives the answer. Without root rights it lists only the processes of the user who
-// runs it, so a connection that it lists belongs to that user. There are two cases:
+// macOS: lsof gives the answer. Without root rights it lists only the processes of the user
+// who runs it, so a connection that it lists belongs to that user.
+//
+// Windows: netstat -ano lists the connections of every user, with the process at each end,
+// and tasklist tells the desktop session of each process. Only the processes in the same
+// desktop session as agy-plus count as ours: another user cannot start a program in our
+// session. Session 0 holds the services and SSH logins of every user, so a daemon that runs
+// there has nobody it can trust and refuses every request. (The login item starts it in the
+// user's desktop session.)
+//
+// There are two cases:
 //
 //   - The program on the other end of the connection accepts no connections itself. Then it
 //     is the sender (the command line of agy-plus, for example), and it is one of ours.
@@ -26,6 +35,7 @@
 // while the connection it came through is still open after the listing.
 
 import { execFile } from 'node:child_process';
+import { run as runWindows, system32, tasklist } from './winshell.mjs';
 
 const LSOF = '/usr/sbin/lsof';
 
@@ -104,6 +114,42 @@ export function judge(sockets, port, peerPort) {
   return relayed ? 'relayed' : 'own';
 }
 
+/**
+ * The TCP sockets in the output of `netstat -ano`: [{ pid, local, remote }]. A socket that
+ * waits for connections has the remote end 0.0.0.0:0 or [::]:0. The state column is not
+ * read: Windows translates it.
+ */
+export function parseNetstat(text) {
+  const out = [];
+  for (const row of String(text).split(/\r?\n/)) {
+    const fields = row.trim().split(/\s+/);
+    if (fields[0] !== 'TCP' || fields.length !== 5) continue;
+    const pid = Number(fields[4]);
+    // Connections that are closing (TIME_WAIT) belong to no process.
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const waiting = /^(?:0\.0\.0\.0|\[::\]|\*):(?:0|\*)$/.test(fields[2]);
+    out.push({ pid, local: plain(fields[1]), remote: waiting ? null : plain(fields[2]) });
+  }
+  return out;
+}
+
+/** The sockets of the processes in the desktop session of `ownPid`. None when that is session 0. */
+export function sameSession(sockets, processes, ownPid = process.pid) {
+  const sessionOf = new Map(processes.map((p) => [p.pid, p.session]));
+  const own = sessionOf.get(ownPid);
+  if (own === undefined || own === 0) return [];
+  return sockets.filter((socket) => sessionOf.get(socket.pid) === own);
+}
+
+async function listSocketsWindows({ timeoutMs }) {
+  const [net, processes] = await Promise.all([
+    runWindows(system32('NETSTAT.EXE'), ['-ano'], { timeout: timeoutMs }),
+    tasklist({ timeout: timeoutMs }),
+  ]);
+  if (!net.ok || processes === null) return [];
+  return sameSession(parseNetstat(net.stdout), processes);
+}
+
 function listSockets({ lsof, uid, timeoutMs }) {
   return new Promise((resolve) => {
     const args = ['-nP', '-a', '-u', String(uid), '-iTCP', '-Fpn'];
@@ -127,7 +173,8 @@ function listSockets({ lsof, uid, timeoutMs }) {
  *                                     the news that its connection has ended.
  * @returns {(socket: import('node:net').Socket) => Promise<boolean>}
  *          Resolves to true when the request on `socket` comes from a program of our own
- *          user. When that cannot be found out, the answer is false.
+ *          user (on Windows: of our desktop session). When that cannot be found out, the
+ *          answer is false.
  */
 export function createPeerCheck({
   lsof = LSOF,
@@ -136,7 +183,8 @@ export function createPeerCheck({
   retries = 2,
   retryMs = 80,
   settleMs = 10,
-  list = listSockets,
+  platform = process.platform,
+  list = platform === 'win32' ? listSocketsWindows : listSockets,
 } = {}) {
   // At most one listing runs at a time, and requests that arrive meanwhile share the next
   // one: a listing must start after the request has arrived. No answer is remembered: the
@@ -167,7 +215,8 @@ export function createPeerCheck({
 
   return async function isOurs(socket) {
     if (!socket || !open(socket)) return false;
-    if (uid === undefined || uid === null) return false;
+    // On Windows the session takes the place of the user (see above).
+    if (platform !== 'win32' && (uid === undefined || uid === null)) return false;
     if (socket.remoteAddress !== '127.0.0.1' || !socket.remotePort || !socket.localPort) return false;
     let verdict = judge(await listing(), socket.localPort, socket.remotePort);
     for (let left = retries; verdict === 'unknown-sender' && left > 0; left -= 1) {

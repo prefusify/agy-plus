@@ -24,7 +24,8 @@
     "node": ">=18"
   },
   "os": [
-    "darwin"
+    "darwin",
+    "win32"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs"

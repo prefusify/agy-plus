@@ -1151,7 +1151,7 @@ test('builtin skills can be toggled via the API and are restored when agy-plus i
   assert.deepEqual(loadConfig().disabledSkills, []);
 });
 
-test('getBundle reads language_server.real when language_server is a wrapper script', async (t) => {
+test('getBundle reads language_server.real when language_server is a wrapper script', { skip: process.platform === 'win32' && 'macOS only' }, async (t) => {
   const ctx = await setup(t, { start: false });
   const binDir = `${ctx.home}/Fake.app/Contents/Resources/bin`;
   fs.renameSync(`${binDir}/language_server`, `${binDir}/language_server.real`);

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isValidFlagName, isValidFlagValue, normalizeTemplateTarget } from './patch.mjs';
 import { isValidSkillName } from './skills.mjs';
+import { defaultAppPath, isValidAppPath, localAppData } from './platform.mjs';
 
 export const DEFAULT_CONFIG = Object.freeze({
   enabled: true,
@@ -22,7 +23,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     cloudcode: 'https://daily-cloudcode-pa.googleapis.com',
     aicode: 'https://aicode.googleapis.com',
   },
-  appPath: '/Applications/Antigravity.app',
+  appPath: defaultAppPath(),
 });
 
 /** AGY_PLUS_HOME overrides the location (the tests use it). */
@@ -31,6 +32,7 @@ export function dataDir() {
   if (process.platform === 'darwin') {
     return path.join(os.homedir(), 'Library', 'Application Support', 'agy-plus');
   }
+  if (process.platform === 'win32') return path.join(localAppData(), 'agy-plus');
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'agy-plus');
 }
 
@@ -112,10 +114,7 @@ export function normalizeConfig(raw) {
       cloudcode: validUpstream(upstreams.cloudcode, DEFAULT_CONFIG.upstreams.cloudcode),
       aicode: validUpstream(upstreams.aicode, DEFAULT_CONFIG.upstreams.aicode),
     },
-    appPath:
-      typeof input.appPath === 'string' && path.isAbsolute(input.appPath) && input.appPath.endsWith('.app')
-        ? input.appPath
-        : DEFAULT_CONFIG.appPath,
+    appPath: isValidAppPath(input.appPath) ? input.appPath : DEFAULT_CONFIG.appPath,
   };
 }
 
