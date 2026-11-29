@@ -13,8 +13,8 @@
 //   - never overwrite a value somebody else set;
 //   - clear a variable only when its value is ours.
 
-import { execFile } from 'node:child_process';
-import { powershell, psQuote, run as runWindows, system32 } from './winshell.mjs';
+import { run } from './run.mjs';
+import { powershell, psQuote, system32 } from './winshell.mjs';
 
 export const ENV_NAMES = Object.freeze({ cloudcode: 'CLOUD_CODE_URL', aicode: 'AICODE_ENDPOINT_URL', devui: 'AGY_DEV_UI_URL' });
 
@@ -36,15 +36,6 @@ export function allOurEnv(ports) {
   return { ...ourEnv(ports), ...ourUiEnv(ports) };
 }
 
-function run(args) {
-  return new Promise((resolve, reject) => {
-    execFile('/bin/launchctl', args, { timeout: 5000 }, (err, stdout) => {
-      if (err) reject(err);
-      else resolve(String(stdout));
-    });
-  });
-}
-
 /** Reads and writes the login-session environment of this system. Replaced by a fake in the tests. */
 export function sessionEnvRunner(platform = process.platform) {
   if (platform === 'darwin') return launchctlRunner();
@@ -55,7 +46,7 @@ export function sessionEnvRunner(platform = process.platform) {
   return { get: unsupported, set: unsupported, unset: unsupported };
 }
 
-/** The value of `name` in the output of `reg query HKCU\Environment /v <name>`. Exported for the tests. */
+/** The value of `name` in the output of `reg query HKCU\Environment`. Exported for the tests. */
 export function parseRegQuery(text, name) {
   for (const line of String(text).split(/\r?\n/)) {
     const m = /^\s+(\S+)\s+REG_(?:EXPAND_)?SZ(?:\s+(.*))?$/.exec(line);
@@ -82,13 +73,14 @@ export function windowsRunner() {
   return {
     get: async (name) => {
       if (!VALID_NAME.test(name)) throw new Error(`invalid variable name: ${name}`);
-      const result = await runWindows(system32('reg.exe'), ['query', 'HKCU\\Environment', '/v', name], { timeout: 5000 });
-      // reg.exe ends with 1 when the value does not exist.
-      if (!result.ok) {
-        if (result.code === 1) return '';
-        throw new Error(`reg query failed for ${name}`);
-      }
-      return parseRegQuery(result.stdout, name);
+      // The whole key is asked for. reg.exe then ends with 0 also when the value is not there,
+      // so a failure means that reg.exe gave no answer (an administrator can switch it off),
+      // and not that the variable is unset. .NET is asked then, which is slower.
+      const result = await run(system32('reg.exe'), ['query', 'HKCU\\Environment'], { timeout: 5000 });
+      if (result.ok) return parseRegQuery(result.stdout, name);
+      const slow = await powershell(`[Console]::Out.Write([Environment]::GetEnvironmentVariable(${psQuote(name)}, 'User'))`);
+      if (!slow.ok) throw new Error(`could not read ${name}: ${slow.stderr.trim()}`);
+      return slow.stdout.trim();
     },
     set: (name, value) => write(name, value),
     unset: (name) => write(name, null),
@@ -97,34 +89,32 @@ export function windowsRunner() {
 
 /** The login-session environment of macOS. */
 export function launchctlRunner() {
-  if (process.platform !== 'darwin') {
-    const unsupported = async () => {
-      throw new Error('launchctl exists on macOS only');
-    };
-    return { get: unsupported, set: unsupported, unset: unsupported };
-  }
+  const launchctl = async (...args) => {
+    const result = await run('/bin/launchctl', args, { timeout: 5000 });
+    if (!result.ok) throw new Error(`launchctl ${args[0]} ${args[1]} failed: ${result.stderr.trim()}`);
+    return result.stdout.trim();
+  };
   return {
-    get: async (name) => (await run(['getenv', name])).trim(),
-    set: async (name, value) => {
-      await run(['setenv', name, value]);
-    },
-    unset: async (name) => {
-      await run(['unsetenv', name]);
-    },
+    get: (name) => launchctl('getenv', name),
+    set: async (name, value) => void (await launchctl('setenv', name, value)),
+    unset: async (name) => void (await launchctl('unsetenv', name)),
   };
 }
 
-/** { NAME: { value, ours } } */
+/**
+ * { NAME: { value, ours } }. A variable that could not be read (after a second try) has
+ * `unknown: true` as well: it is then neither set nor cleared, because it may hold the value
+ * of another program.
+ */
 export async function readEnv(runner, desired) {
   const out = {};
   for (const [name, want] of Object.entries(desired)) {
-    let value = '';
     try {
-      value = await runner.get(name);
+      const value = await runner.get(name).catch(() => runner.get(name));
+      out[name] = { value, ours: value === want };
     } catch {
-      value = '';
+      out[name] = { value: '', ours: false, unknown: true };
     }
-    out[name] = { value, ours: value === want };
   }
   return out;
 }
@@ -144,6 +134,10 @@ export async function applyEnv(runner, desired) {
   }
   if (Object.keys(conflicts).length > 0) {
     for (const name of Object.keys(desired)) results[name] = conflicts[name] ? 'conflict' : 'kept';
+    return { ok: false, results, conflicts };
+  }
+  if (Object.values(current).some((entry) => entry.unknown)) {
+    for (const name of Object.keys(desired)) results[name] = current[name].unknown ? 'error' : 'kept';
     return { ok: false, results, conflicts };
   }
   let ok = true;
@@ -168,8 +162,10 @@ export async function applyEnv(runner, desired) {
 export async function clearEnv(runner, desired) {
   const results = {};
   const current = await readEnv(runner, desired);
-  for (const [name, { value, ours }] of Object.entries(current)) {
-    if (!value) {
+  for (const [name, { value, ours, unknown }] of Object.entries(current)) {
+    if (unknown) {
+      results[name] = 'error';
+    } else if (!value) {
       results[name] = 'absent';
     } else if (!ours) {
       results[name] = 'foreign';

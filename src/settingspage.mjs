@@ -19,7 +19,8 @@
 /** The name of the page: in the navigation, and in the state of the client. */
 export const SETTINGS_SCREEN = 'AGY Plus';
 
-const IDENT = '[A-Za-z_$][\\w$]*';
+/** A name in the page script. */
+export const IDENT = '[A-Za-z_$][\\w$]*';
 
 /**
  * The page. It runs inside Antigravity's window, so it is plain JavaScript without imports.
@@ -93,6 +94,7 @@ export function settingsPageFactory(React, options) {
       errDownload: '下载价格表失败：{detail}',
       errGeneric: '操作失败：{detail}',
       warn: {
+        'config-invalid': 'config.json 不是有效的 JSON，里面的改动没有生效，仍在用之前的设置。请改正这个文件：{detail}',
         'app-missing': '没有找到 Antigravity：{detail}',
         'env-conflict': '环境变量 {detail} 已经被别的程序设置。本工具不会覆盖它，所以现在不起作用。',
         'env-error': '设置环境变量失败，详情见日志。',
@@ -166,6 +168,7 @@ export function settingsPageFactory(React, options) {
       errDownload: 'The price list could not be downloaded: {detail}',
       errGeneric: 'Failed: {detail}',
       warn: {
+        'config-invalid': 'config.json is not valid JSON, so the changes in it were not applied and the earlier settings stay in use. Correct this file: {detail}',
         'app-missing': 'Antigravity was not found: {detail}',
         'env-conflict': 'The environment variable {detail} is already set by another program. agy-plus does not overwrite it, so it has no effect now.',
         'env-error': 'Could not set the environment variables. See the log.',
@@ -204,17 +207,13 @@ export function settingsPageFactory(React, options) {
     return info && info.type === 'boolValue' ? info.value === true : null;
   }
 
-  /** What the client gets for a boolean flag: the override, else what the server sends. */
-  function flagOn(state, server, name) {
-    return own(state.overrides, name) ? state.overrides[name] === true : serverBool(server, name) === true;
-  }
-
   /**
-   * Is a boolean flag off for the client: an override says so, else the server sends false.
-   * A flag the server leaves out is not known to be off: the client has defaults of its own.
+   * Has a boolean flag the value `wanted` for the client: an override says so, else the
+   * server sends it. A flag the server leaves out is neither on nor known to be off: the
+   * client has defaults of its own.
    */
-  function flagOff(state, server, name) {
-    return own(state.overrides, name) ? state.overrides[name] === false : serverBool(server, name) === false;
+  function flagIs(state, server, name, wanted = true) {
+    return (own(state.overrides, name) ? state.overrides[name] : serverBool(server, name)) === wanted;
   }
 
   const list = (value) => (Array.isArray(value) ? value : []);
@@ -227,10 +226,10 @@ export function settingsPageFactory(React, options) {
   function groupState(group, state, server) {
     const flags = list(group.flags);
     const flagsOff = list(group.flagsOff);
-    const flagsOn = flags.filter((name) => flagOn(state, server, name));
-    const offDone = flagsOff.filter((name) => flagOff(state, server, name));
+    const flagsOn = flags.filter((name) => flagIs(state, server, name));
+    const offDone = flagsOff.filter((name) => flagIs(state, server, name, false));
     const feature = group.feature ? state.features && state.features[group.feature] === true : null;
-    const needed = list(group.requires).every((name) => flagOn(state, server, name));
+    const needed = list(group.requires).every((name) => flagIs(state, server, name));
     const allDone = flagsOn.length === flags.length && offDone.length === flagsOff.length;
     const ownOn = allDone && feature !== false && (flags.length + flagsOff.length > 0 || feature === true);
     const on = ownOn && needed;
@@ -260,7 +259,7 @@ export function settingsPageFactory(React, options) {
   function changeFor(group, turnOn, state, server) {
     const flags = {};
     // What it needs belongs to another entry: it is turned on with it, and stays on after it.
-    if (turnOn) for (const name of list(group.requires)) if (!flagOn(state, server, name)) flags[name] = true;
+    if (turnOn) for (const name of list(group.requires)) if (!flagIs(state, server, name)) flags[name] = true;
     // Off means "back to what the server sends", not forced the other way.
     for (const name of list(group.flags)) flags[name] = turnOn ? true : null;
     for (const name of list(group.flagsOff)) flags[name] = turnOn ? false : null;
@@ -465,13 +464,19 @@ export function settingsPageFactory(React, options) {
     const [restarting, setRestarting] = React.useState(false);
     const rootRef = React.useRef(null);
     const dataRef = React.useRef(null);
-    const busyRef = React.useRef(false);
+    // The changes that are sent one after the other, and how many changes were sent at all.
+    const queueRef = React.useRef(Promise.resolve());
+    const sentRef = React.useRef(0);
 
     const load = React.useCallback(async (everything) => {
       const last = dataRef.current;
+      const sent = sentRef.current;
       const state = await call('GET', 'state');
       const catalog = last && !everything ? last.catalog : await call('GET', 'catalog');
       const server = last && last.server.version === state.server.version ? last.server : await call('GET', 'server-flags');
+      // A change was sent meanwhile: this answer may be from before it, and would put the
+      // switch back for a moment. The change asks again when it is done.
+      if (sent !== sentRef.current) return;
       dataRef.current = { state, server, catalog };
       setData(dataRef.current);
       setFailure(null);
@@ -492,7 +497,7 @@ export function settingsPageFactory(React, options) {
         if (stopped) return;
         if (!shown()) {
           everything = true;
-        } else if (!busyRef.current) {
+        } else {
           try {
             await load(everything);
             everything = false;
@@ -509,24 +514,30 @@ export function settingsPageFactory(React, options) {
       };
     }, [active, load]);
 
-    /** Send one change, then show what is true now. */
-    const act = async (path, body) => {
-      if (busyRef.current) return;
-      busyRef.current = true;
-      setMistake(null);
-      try {
-        await call('POST', path, body);
-      } catch (error) {
-        if (error && error.kind === 'failed') setMistake(error);
-        else setFailure(error && error.kind ? error : { kind: 'offline' });
-      } finally {
-        busyRef.current = false;
-      }
-      try {
-        await load(false);
-      } catch (error) {
-        setFailure(error && error.kind ? error : { kind: 'offline' });
-      }
+    /**
+     * Send one change, then show what is true now. No click is dropped: the changes are sent
+     * one after the other, in the order of the clicks. A change that takes long (`apart`: the
+     * download of the price list, a restart) is sent at once and holds up nothing.
+     */
+    const act = (path, body, apart) => {
+      const send = async () => {
+        setMistake(null);
+        sentRef.current += 1;
+        try {
+          await call('POST', path, body);
+        } catch (error) {
+          if (error && error.kind === 'failed') setMistake(error);
+          else setFailure(error && error.kind ? error : { kind: 'offline' });
+        }
+        try {
+          await load(false);
+        } catch (error) {
+          setFailure(error && error.kind ? error : { kind: 'offline' });
+        }
+      };
+      if (apart) return send();
+      queueRef.current = queueRef.current.then(send);
+      return queueRef.current;
     };
 
     const state = data ? data.state : null;
@@ -547,7 +558,7 @@ export function settingsPageFactory(React, options) {
       setAsking(null);
       setRestarting(true);
       // The answer comes only after the client is back, and this window is gone by then.
-      act('restart-client', {}).finally(() => setRestarting(false));
+      act('restart-client', {}, true).finally(() => setRestarting(false));
     };
 
     /** The restart button of one place, or the question that follows a click on it. */
@@ -622,7 +633,7 @@ export function settingsPageFactory(React, options) {
         groupProblems(group, state).forEach(([key, vars], i) => {
           const retry =
             key === 'pricesError' || key === 'pricesErrorNone'
-              ? [h(Button, { key: 'retry', disabled: state.prices && state.prices.refreshing === true, onClick: () => act('prices-refresh', {}) }, t('pricesRefresh'))]
+              ? [h(Button, { key: 'retry', disabled: state.prices && state.prices.refreshing === true, onClick: () => act('prices-refresh', {}, true) }, t('pricesRefresh'))]
               : null;
           extra.push(h('div', { key: `problem:${i}`, className: 'pt-1' }, h(Notice, { actions: retry }, t(key, vars))));
         });
@@ -796,7 +807,7 @@ export function settingsPageFactory(React, options) {
 // ---- the changes to the page script -------------------------------------------------------
 
 /** Every position of `mark` in `source`. */
-function positions(source, mark) {
+export function positions(source, mark) {
   const out = [];
   for (let at = source.indexOf(mark); at !== -1; at = source.indexOf(mark, at + 1)) out.push(at);
   return out;

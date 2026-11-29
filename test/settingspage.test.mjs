@@ -375,6 +375,42 @@ test('the restart is asked about first, in the place where it was clicked', asyn
   assert.ok(buttons(tree).every((node) => node.props.disabled === true));
 });
 
+test('no click is lost while an earlier change is on its way, and a restart does not wait for it', async (t) => {
+  // The first change gets its answer only when the test gives it.
+  const sent = [];
+  const answer = [];
+  const before = globalThis.fetch;
+  globalThis.fetch = (url, init) => {
+    if (init.method !== 'POST') return Promise.resolve({ ok: true, status: 200, json: async () => ({ server: { version: 1 } }) });
+    sent.push([url.replace(OPTIONS.api, ''), init.body]);
+    return new Promise((resolve) => answer.push(() => resolve({ ok: true, status: 200, json: async () => ({ ok: true }) })));
+  };
+  t.after(() => {
+    globalThis.fetch = before;
+  });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  // The question about the restart is open, so its button is on the page too.
+  const tree = shown(makeState({ pendingRestart: true, pendingReason: 'flags-changed' }), [undefined, undefined, 'restart:top']);
+  switches(tree)[0].props.onClick();
+  switches(tree)[1].props.onClick();
+  await tick();
+  // The second click waits for the first one: the daemon gets the changes in the order of the clicks.
+  assert.deepEqual(sent, [['enabled.json', '{"enabled":false}']]);
+
+  // A restart is sent at once, also while a change is still on its way.
+  buttons(tree).find((node) => textOf([node]) === '重启').props.onClick();
+  await tick();
+  assert.deepEqual(sent.map(([path]) => path), ['enabled.json', 'restart-client.json']);
+
+  // The first change is answered: now the second one goes out. It was not dropped.
+  answer[0]();
+  await tick();
+  await tick();
+  assert.deepEqual(sent.map(([path]) => path), ['enabled.json', 'restart-client.json', 'flags.json']);
+  assert.equal(sent[2][1], '{"changes":{"p1":true,"p2":true}}');
+});
+
 test('the page language is chosen with three buttons at the top of the page', async (t) => {
   const sent = [];
   const before = globalThis.fetch;

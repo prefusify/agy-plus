@@ -28,20 +28,19 @@ function readAt(fd, position, length) {
   return done === length ? buffer : buffer.subarray(0, done);
 }
 
-/** Every position in the file where an end-of-archive record may start. */
-function endRecordCandidates(fd, size) {
-  const out = [];
-  let position = 0;
-  while (position < size) {
-    // Overlap the chunks, so that a signature on a boundary is not missed.
+/**
+ * Every position in the file where an end-of-archive record may start, from the end of the
+ * file to its start: the page archive lies in the last part of the program, so the search
+ * seldom has to read all of it.
+ */
+function* endRecordCandidates(fd, size) {
+  for (let position = Math.floor(Math.max(0, size - 1) / CHUNK) * CHUNK; position >= 0; position -= CHUNK) {
+    // Three bytes more than the chunk, so that a signature on a boundary is not missed.
     const chunk = readAt(fd, position, Math.min(CHUNK + 3, size - position));
-    for (let at = chunk.indexOf(END_SIGNATURE); at !== -1; at = chunk.indexOf(END_SIGNATURE, at + 1)) {
-      const absolute = position + at;
-      if (out[out.length - 1] !== absolute) out.push(absolute);
+    for (let at = chunk.lastIndexOf(END_SIGNATURE); at !== -1; at = at === 0 ? -1 : chunk.lastIndexOf(END_SIGNATURE, at - 1)) {
+      if (at < CHUNK) yield position + at;
     }
-    position += CHUNK;
   }
-  return out;
 }
 
 /** Parse one archive whose end record is at `endAt`. Returns null when it is not a usable archive. */

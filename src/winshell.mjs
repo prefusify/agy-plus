@@ -4,12 +4,14 @@
 // passes through the quoting rules of a command line. Values inside a script are written
 // as single-quoted PowerShell strings with psQuote().
 
-import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { run } from './run.mjs';
 
 const systemRoot = () => process.env.SystemRoot || process.env.windir || 'C:\\Windows';
 
 export const system32 = (name) => path.win32.join(systemRoot(), 'System32', name);
+
+export const EXPLORER = () => path.win32.join(systemRoot(), 'explorer.exe');
 
 export const POWERSHELL = () => path.win32.join(systemRoot(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
@@ -20,20 +22,6 @@ export function psQuote(value) {
 
 export function encodeCommand(script) {
   return Buffer.from(script, 'utf16le').toString('base64');
-}
-
-/** Run a program with fixed arguments. Resolves { ok, code, stdout, stderr }; never rejects. */
-export function run(file, args, { timeout = 15000, env } = {}) {
-  return new Promise((resolve) => {
-    execFile(file, args, { timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true, ...(env ? { env } : {}) }, (err, stdout, stderr) => {
-      resolve({
-        ok: !err,
-        code: err ? (typeof err.code === 'number' ? err.code : null) : 0,
-        stdout: String(stdout || ''),
-        stderr: String(stderr || ''),
-      });
-    });
-  });
 }
 
 /** One CSV line of tasklist: "image","pid","session name","session#","memory". */

@@ -75,6 +75,7 @@ export function bundleNameOf(pathname) {
  * @param {() => (Promise<void>|void)} [options.beforeScript]  Awaited before main.js is prepared.
  * @param {(report: object) => void} [options.onScript]  Called when main.js was prepared:
  *        { at, patched, reason, parts }. `parts` has { ok, reason } for each change that was wanted.
+ * @param {() => void} [options.onFileError]      Called when a page file could not be read.
  * @param {() => object} [options.identity]       Extra fields for the ping answer.
  * @returns {http.Server} A server that is not listening yet.
  */
@@ -86,23 +87,26 @@ export function createUiServer({
   api = null,
   beforeScript = () => {},
   onScript = () => {},
+  onFileError = () => {},
   identity = () => ({}),
 }) {
   // The changed script, kept as long as the program it came from and the changes stay the same.
   let cache = null;
 
   function mainJs(bundle) {
-    const original = readBundleFile(bundle, 'main.js');
     const indicator = wantIndicator() === true;
     const prices = getPrices();
     const l10n = getL10n();
     const settings = api ? { api: API_PREFIX } : null;
-    if (!settings && !indicator && prices === false && l10n === false) return original;
+    if (!settings && !indicator && prices === false && l10n === false) return readBundleFile(bundle, 'main.js');
     const version = (part) => (part ? part.version : part === null ? 'none' : 'off');
     const wanted = `${settings ? 1 : 0}:${indicator ? 1 : 0}:${version(prices)}:${version(l10n)}`;
     if (cache && cache.file === bundle.file && cache.size === bundle.size && cache.mtimeMs === bundle.mtimeMs && cache.wanted === wanted) {
       return cache.data;
     }
+    // Only now is the script unpacked: it has more than 10 MB, and every window asks for it.
+    const original = readBundleFile(bundle, 'main.js');
+    if (!original) return null;
     const text = original.toString('utf8');
     const result = patchMainJs(text, { settings, indicator, prices: prices ? prices.rows : null, l10n: l10n ? l10n.data : null });
     const parts = { ...result.parts };
@@ -159,6 +163,7 @@ export function createUiServer({
       body = name === 'main.js' ? mainJs(bundle) : readBundleFile(bundle, name);
     } catch (err) {
       text(500, `cannot read the page files: ${err?.message || err}`);
+      onFileError();
       return;
     }
     if (!body) {

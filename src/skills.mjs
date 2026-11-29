@@ -89,6 +89,36 @@ function isRealDirectory(dir) {
   }
 }
 
+/**
+ * Where a folder is put together before it gets its name. The name starts with a dot: a
+ * skill name cannot, so neither the app nor we take a half-made copy for a skill.
+ */
+const stagingOf = (dir) => path.join(path.dirname(dir), `.${path.basename(dir)}.agy-plus-tmp`);
+
+/**
+ * Move a folder so that it is whole in one place at every moment. On one volume that is a
+ * single step; when a file in it is in use (Windows), nothing has happened and the next
+ * round tries again. Across volumes the copy is complete before the original is removed.
+ */
+function moveDir(from, to) {
+  try {
+    fs.renameSync(from, to);
+    return;
+  } catch (err) {
+    if (err?.code !== 'EXDEV') throw err;
+  }
+  const staging = stagingOf(to);
+  try {
+    fs.rmSync(staging, { recursive: true, force: true });
+    fs.cpSync(from, staging, { recursive: true });
+    fs.renameSync(staging, to);
+  } catch (err) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw err;
+  }
+  fs.rmSync(from, { recursive: true, force: true });
+}
+
 function listSkillDirs(parent) {
   if (!isRealDirectory(parent)) return [];
   try {
@@ -151,27 +181,28 @@ export function createSkillManager({ builtinDir = defaultBuiltinDir(), backupDir
     const moved = [];
     const restored = [];
 
+    // What a move that was cut short (a crash, the power) has left behind.
+    for (const parent of [skillsDir, backupDir]) {
+      let names = [];
+      try {
+        names = fs.readdirSync(parent).filter((name) => /^\..+\.agy-plus-tmp$/.test(name));
+      } catch {
+        // the folder is not there
+      }
+      for (const name of names) fs.rmSync(path.join(parent, name), { recursive: true, force: true });
+    }
+
     for (const name of disabled) {
       const src = path.join(skillsDir, name);
       if (!isRealDirectory(src)) continue;
       const dst = path.join(backupDir, name);
-      const staging = `${dst}.${process.pid}.tmp`;
       try {
         fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-        fs.rmSync(staging, { recursive: true, force: true });
-        fs.cpSync(src, staging, { recursive: true });
+        // An older backup goes first: the folder the app has just unpacked is the newer one.
         fs.rmSync(dst, { recursive: true, force: true });
-        fs.renameSync(staging, dst);
-        if (isRealDirectory(dst)) {
-          fs.rmSync(src, { recursive: true, force: true });
-          moved.push(name);
-        }
+        moveDir(src, dst);
+        moved.push(name);
       } catch (err) {
-        try {
-          fs.rmSync(staging, { recursive: true, force: true });
-        } catch {
-          // ignore cleanup error
-        }
         log(`builtin skills: could not move ${name}: ${err?.message || err}`);
       }
     }
@@ -182,13 +213,13 @@ export function createSkillManager({ builtinDir = defaultBuiltinDir(), backupDir
       const src = path.join(backupDir, name);
       const dst = path.join(skillsDir, name);
       try {
-        if (!fs.existsSync(dst)) {
-          fs.mkdirSync(skillsDir, { recursive: true });
-          fs.cpSync(src, dst, { recursive: true });
-          restored.push(name);
-        }
-        if (isRealDirectory(dst)) {
+        if (fs.existsSync(dst)) {
+          // The app has unpacked the folder again, so the backup is not needed.
           fs.rmSync(src, { recursive: true, force: true });
+        } else {
+          fs.mkdirSync(skillsDir, { recursive: true });
+          moveDir(src, dst);
+          restored.push(name);
         }
       } catch (err) {
         log(`builtin skills: could not restore ${name}: ${err?.message || err}`);
@@ -200,9 +231,14 @@ export function createSkillManager({ builtinDir = defaultBuiltinDir(), backupDir
     return { moved, restored };
   }
 
-  /** Restore every backed-up skill folder and remove the backup directory if empty. */
+  /**
+   * Restore every backed-up skill folder and remove the backup directory if empty. `left`
+   * names the folders that could not be put back (a file in them is in use). Without the
+   * folder of the app there is nothing to put back into: the app unpacks everything anew.
+   */
   function restoreAll() {
     const out = reconcile([]);
+    const left = isRealDirectory(builtinDir) ? listSkillDirs(backupDir) : [];
     try {
       if (isRealDirectory(backupDir) && fs.readdirSync(backupDir).length === 0) {
         fs.rmSync(backupDir, { recursive: true, force: true });
@@ -210,7 +246,7 @@ export function createSkillManager({ builtinDir = defaultBuiltinDir(), backupDir
     } catch {
       // best effort
     }
-    return out;
+    return { ...out, left, skillsDir };
   }
 
   /** Current view of all builtin skills for the settings page and CLI status. */

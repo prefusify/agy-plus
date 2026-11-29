@@ -27,19 +27,17 @@
 
 import vm from 'node:vm';
 import { patchL10n } from './l10n.mjs';
-import { patchSettingsPage } from './settingspage.mjs';
+import { IDENT, patchSettingsPage, positions } from './settingspage.mjs';
 
 /** The empty place for the indicator in the public build. */
 export const INDICATOR_ANCHOR = 'contextUsageIndicator:void 0,';
-
-const IDENT = '[A-Za-z_$][\\w$]*';
 
 /** The names the component needs, or the reason why one of them was not found. */
 export function detectNames(source) {
   const counts = new Map();
   const call = '.useState)';
   const before = new RegExp(`\\(0,(${IDENT})$`);
-  for (let at = source.indexOf(call); at !== -1; at = source.indexOf(call, at + 1)) {
+  for (const at of positions(source, call)) {
     const match = before.exec(source.slice(Math.max(0, at - 40), at));
     if (match) counts.set(match[1], (counts.get(match[1]) || 0) + 1);
   }
@@ -59,7 +57,7 @@ export function detectNames(source) {
   const marker = '{optimisticState:';
   const shape = new RegExp(`(${IDENT})=\\(${IDENT},${IDENT}\\)=>\\{var ${IDENT}=\\[\\],\\{optimisticState:${IDENT},trueState:${IDENT}\\}=${IDENT}\\($`);
   const hooks = [];
-  for (let at = source.indexOf(marker); at !== -1; at = source.indexOf(marker, at + 1)) {
+  for (const at of positions(source, marker)) {
     const end = source.indexOf('(', at);
     if (end === -1 || end - at > 200) continue;
     const match = shape.exec(source.slice(Math.max(0, at - 200), end + 1));
@@ -433,6 +431,15 @@ export function costRepricerFactory(table) {
     return costs;
   }
 
+  /**
+   * The costs of one section for a sum: filled in here, or the ones the client has put there
+   * itself (it may know the price of one model and not of another). Null when it has neither.
+   */
+  function costsOf(section) {
+    if (!section || typeof section !== 'object') return null;
+    return isEmpty(section) ? fill(section) : CATEGORIES.map(([name]) => count(section[name]?.estimatedCostUsd));
+  }
+
   function reprice(summary) {
     if (!summary || typeof summary !== 'object' || done.has(summary)) return summary;
     done.add(summary);
@@ -454,16 +461,17 @@ export function costRepricerFactory(table) {
         turnTokens: tokensOf(entry.turn),
         subTokens: tokensOf(entry.subagent),
       };
-      step.turnCosts = fill(entry.turn);
-      step.subCosts = fill(entry.subagent);
+      step.turnCosts = costsOf(entry.turn);
+      step.subCosts = costsOf(entry.subagent);
       steps.push(step);
     }
 
     // A conversation can change its model, and a running total carries one model only. So a
     // running total is the sum of the steps before it, each at the prices of its own model.
-    // The map has no order; the totals grow, so their size gives the order.
+    // The map has no order; the totals grow, so their size gives the order. A turn without
+    // tokens has the total of the turn before it: the turn that brought the tokens goes first.
     const size = (tokens) => tokens[0] + tokens[1] + tokens[2];
-    steps.sort((a, b) => size(a.totalTokens) - size(b.totalTokens));
+    steps.sort((a, b) => size(a.totalTokens) - size(b.totalTokens) || size(b.turnTokens) - size(a.turnTokens));
     let before = [0, 0, 0, 0, 0];
     const sum = [0, 0, 0, 0, 0];
     let estimated = false;
@@ -498,7 +506,7 @@ export function costRepricerFactory(table) {
     const listedCosts = [0, 0, 0, 0, 0];
     for (const id of Object.keys(subagents)) {
       tokensOf(subagents[id]).forEach((n, i) => (listedTokens[i] += n));
-      const costs = fill(subagents[id]);
+      const costs = costsOf(subagents[id]);
       if (costs) costs.forEach((cost, i) => (listedCosts[i] += cost));
     }
 
@@ -507,13 +515,10 @@ export function costRepricerFactory(table) {
       // All subagents together: the sum of the list, when the list explains its tokens.
       const all = total.subagent;
       const allTokens = tokensOf(all);
-      let allCosts = null;
-      if (isEmpty(all)) {
-        if (rateOf(all)) allCosts = fill(all);
-        else if (size(allTokens) > 0 && sameMain(allTokens, listedTokens)) {
-          writeCosts(all, listedCosts);
-          allCosts = listedCosts;
-        }
+      let allCosts = costsOf(all);
+      if (!allCosts && isEmpty(all) && size(allTokens) > 0 && sameMain(allTokens, listedTokens)) {
+        writeCosts(all, listedCosts);
+        allCosts = listedCosts;
       }
 
       // All turns of the main agent together.
@@ -584,7 +589,7 @@ function costPlaces(source) {
   const places = [];
   const nameBefore = new RegExp(`(${IDENT})$`);
   const tail = new RegExp(`^(${IDENT})\\.costSummary=(${IDENT})\\.costSummary\\)`);
-  for (let at = source.indexOf(COST_MARKER); at !== -1; at = source.indexOf(COST_MARKER, at + 1)) {
+  for (const at of positions(source, COST_MARKER)) {
     const from = nameBefore.exec(source.slice(Math.max(0, at - 60), at));
     const rest = tail.exec(source.slice(at + COST_MARKER.length, at + COST_MARKER.length + 200));
     if (!from || !rest || rest[2] !== from[1]) continue;
@@ -593,7 +598,6 @@ function costPlaces(source) {
   }
   return places;
 }
-
 
 /** Is `table` { modelKey: [input, output, cacheRead] } and nothing else? It is written into the script. */
 export function isPriceTable(table) {

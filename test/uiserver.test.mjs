@@ -83,12 +83,17 @@ test('a page script that cannot be changed is served as it is', async (t) => {
   assert.match(scripts[0].reason, /not found/);
 });
 
-test('a missing program gives an error answer, not a crash', async (t) => {
-  const { port, file } = await setup(t);
+test('a missing program gives an error answer, not a crash, and the owner of the server hears of it', async (t) => {
+  let failures = 0;
+  const { port, file } = await setup(t, { onFileError: () => (failures += 1) });
+  assert.equal((await request({ port, path: '/index.html' })).status, 200);
+  assert.equal((await request({ port, path: '/nothing.css' })).status, 404);
+  assert.equal(failures, 0);
   fs.rmSync(file);
   const res = await request({ port, path: '/main.js' });
   assert.equal(res.status, 500);
   assert.match(res.body.toString('utf8'), /cannot read the page files/);
+  assert.equal(failures, 1);
 });
 
 test('the ping path is answered locally', async (t) => {

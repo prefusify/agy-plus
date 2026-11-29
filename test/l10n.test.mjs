@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { L10N_ATTRIBUTES, isDictionary, isSafePattern, l10nFactory, loadDictionary, patchL10n } from '../src/l10n.mjs';
+import { L10N_ATTRIBUTES, comparedValues, isDictionary, isSafePattern, l10nFactory, loadDictionary, patchL10n } from '../src/l10n.mjs';
 import { PART_L10N, patchMainJs } from '../src/uipatch.mjs';
 import { fakePageScript, tempHome } from './helpers.mjs';
 
@@ -1746,4 +1746,181 @@ test('the word list of agy-plus is fast on a long text that it does not have', (
   }
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
   assert.ok(ms < 1500, `took ${ms} ms`);
+});
+
+// ---- what must not change, and what must not take long ---------------------------------------
+
+test('an attribute value that the code of the client compares stays as the client wrote it', () => {
+  // 2.36.0 asks where the focus went: to the element with the aria-label "Cancel"? If not, it
+  // saves what was typed. A translated label would turn "cancel" into "save".
+  const source =
+    'var f={onBlur:A=>{A.relatedTarget?.getAttribute("aria-label")=== "Cancel"?(y(!1),t("")):z()}};' +
+    'if("Dismiss"!==b.getAttribute(\'title\'))q();document.querySelector("[data-tooltip=\\"Copy link\\"]");' +
+    'a.getAttribute("role")==="button";a.getAttribute("aria-label")==="42";a.getAttribute("alt")||c;';
+  assert.deepEqual(comparedValues(source), { 'aria-label': ['Cancel'], title: ['Dismiss'], 'data-tooltip': ['Copy link'] });
+  assert.deepEqual(comparedValues('a.getAttribute("aria-label");b.setAttribute("aria-label","Cancel")'), {});
+
+  const page = fakePage();
+  const before = globalThis.MutationObserver;
+  globalThis.MutationObserver = page.MutationObserver;
+  const translator = l10nFactory({ exact: { Cancel: '取消', Close: '关闭' }, patterns: [] }, L10N_ATTRIBUTES, { 'aria-label': ['Cancel'] });
+  try {
+    const cancel = page.el('button', { 'aria-label': 'Cancel', title: 'Cancel' }, 'Cancel');
+    const close = page.el('button', { 'aria-label': 'Close' });
+    page.body.append(cancel, close);
+    translator.start(page.document);
+    page.settle();
+    assert.equal(cancel.getAttribute('aria-label'), 'Cancel');
+    // The same word is translated where the client does not compare it, and where the user reads it.
+    assert.equal(cancel.getAttribute('title'), '取消');
+    assert.equal(textOf(cancel), '取消');
+    assert.equal(close.getAttribute('aria-label'), '关闭');
+    // Also when the page sets the value later.
+    close.setAttribute('aria-label', 'Cancel');
+    page.settle();
+    assert.equal(close.getAttribute('aria-label'), 'Cancel');
+  } finally {
+    translator.stop();
+    globalThis.MutationObserver = before;
+  }
+
+  // The values are read from the script that is served, and handed to the translator in it.
+  const made = patchL10n(`${fakePageScript()};x.getAttribute("aria-label")==="Cancel";`, DATA);
+  assert.ok(made.source.includes(',{"aria-label":["Cancel"]});globalThis.__agyPlusL10n.start(document)'));
+  assert.ok(patchL10n(fakePageScript(), DATA).source.includes(',{});globalThis.__agyPlusL10n.start(document)'));
+});
+
+test('a pattern that can take long on some text is refused, and no pattern of the shipped word list takes long', () => {
+  // Measured before they were refused: 13 seconds for the first one on a text of 999 characters.
+  for (const slow of [
+    '^(.+?) (.+?) (.+?) (.+?)!$',
+    '^(.+?) (.+?) (.+?)!$',
+    '^(.+?), (.+?), (.+?), (.+?)$',
+    '^\\w+\\w+\\w+\\w+\\w+\\w+\\w+\\w+!$',
+    '^a.+.*b$',
+    '^(.+?)\\s*(.+?)$',
+    '^(.+?) ?(.+?)$',
+    '^(.+?)(?: x)?(.+?)$',
+    '^(.+?)(?:a|)(.+?)$',
+    '^(.+?)(?=x)(.+)$',
+    '^[^x]+[^y]+$',
+    '^x{2,}x{2,}$',
+    '^a+b+c+d+e+f+g+$',
+  ]) {
+    assert.equal(isSafePattern(slow), false, slow);
+  }
+  for (const fine of [
+    '^Failed to fetch artifact: (\\d+) (.+?)$',
+    '^Waiting for ([^ ,.;:!?]+(?: [^ ,.;:!?]+)?)$',
+    '^(\\d+)h (\\d+)m (\\d+(?:\\.\\d+)?)s$',
+    '^Open (.+?), (.+?)\\. (.+?)$',
+    '^(.+?)(?:a|b)(.+?)$',
+    '^(\\d+) (\\w+) ago$',
+  ]) {
+    assert.equal(isSafePattern(fine), true, fine);
+  }
+
+  // Every shipped pattern is tried on the worst texts that can be made of its own fixed pieces,
+  // as long as the longest text that is looked up.
+  const list = loadDictionary(WORD_LIST);
+  const fill = (lead, unit, tail) => lead + unit.repeat(Math.max(1, Math.floor((998 - lead.length) / unit.length))) + tail;
+  let worst = { ms: 0, source: '' };
+  for (const [source] of list.data.patterns) {
+    assert.equal(isSafePattern(source), true, source);
+    const re = new RegExp(source);
+    const pieces = source
+      .replace(/\\[dDwWsSbB]|\[(?:\\.|[^\]\\])*\]|\((?:\?[:=!])?|\{\d+(?:,\d*)?\}/g, '\u0000')
+      .replace(/\\(.)/g, '$1')
+      .split(/[\u0000)^$.*+?|]/)
+      .filter(Boolean);
+    const lead = pieces.length > 0 && source.slice(1).replace(/\\(.)/g, '$1').startsWith(pieces[0]) ? pieces[0] : '';
+    const units = new Set([' ', 'a ', '1 ', pieces.join(''), pieces.join('x'), pieces.join('1'), ...pieces, ...pieces.map((piece) => `${piece}x`), ...pieces.map((piece) => `${piece}1`)]);
+    units.delete('');
+    for (const unit of units) {
+      for (const tail of ['', '!', '中']) {
+        const text = fill(lead, unit, tail);
+        const startedAt = process.hrtime.bigint();
+        re.exec(text);
+        const ms = Number(process.hrtime.bigint() - startedAt) / 1e6;
+        if (ms > worst.ms) worst = { ms, source };
+      }
+    }
+  }
+  assert.ok(worst.ms < 100, `${worst.source} took ${worst.ms.toFixed(1)} ms`);
+});
+
+test('after a failure, what the translator wrote itself is still not taken for a change of the page', () => {
+  const page = setup({ exact: { 'Show 5 items': '显示 5 项', 'Show 6 items': '显示 6 项' }, patterns: [] });
+  const report = console.error;
+  console.error = () => {};
+  try {
+    page.start();
+    // One batch: a label made of two text nodes, and an element that makes the translator fail.
+    const label = page.el('span', {}, 'Show 5', ' items');
+    const broken = page.el('div');
+    const getAttribute = broken.getAttribute;
+    let armed = true;
+    broken.getAttribute = (name) => {
+      if (armed) throw new Error('boom');
+      return getAttribute(name);
+    };
+    page.body.append(label, broken);
+    page.settle();
+    armed = false;
+    const [count, unit] = childrenOf(label);
+    assert.equal(count.nodeValue + unit.nodeValue, '显示 5 项');
+    // Nothing is waiting: the Chinese text is not handed to the translator as new English.
+    assert.deepEqual(page.observers.map((observer) => observer.records.length), [0]);
+    page.settle();
+    // The page counts on: the sentence is still known as the two English parts.
+    count.nodeValue = 'Show 6';
+    page.settle();
+    assert.equal(count.nodeValue + unit.nodeValue, '显示 6 项');
+  } finally {
+    console.error = report;
+    page.restore();
+  }
+});
+
+test('what a browser subagent says in its own words is left alone', () => {
+  const page = setup({
+    exact: { 'Open live view': '打开实时视图' },
+    patterns: [
+      ['^Close (.+?)$', '关闭 $1'],
+      ['^Reading (.+?)$', '读取 $1 中'],
+    ],
+  });
+  try {
+    const step = page.el('div', { 'data-testid': 'browser-subagent-step' }, page.el('span', {}, 'Close the dialog'));
+    const thinking = page.el('div', { 'data-testid': 'browser-subagent-thinking' }, 'Reading the page');
+    // The controls next to them are the client's own.
+    const control = page.el('button', { 'data-testid': 'browser-subagent-open-live' }, 'Open live view');
+    page.body.append(step, thinking, control);
+    page.start();
+    assert.equal(textOf(step), 'Close the dialog');
+    assert.equal(textOf(thinking), 'Reading the page');
+    assert.equal(textOf(control), '打开实时视图');
+    assert.equal(page.translator.modeOf(step), 1);
+  } finally {
+    page.restore();
+  }
+});
+
+test('what a pattern takes out of a text goes into the Chinese text as the page has it', () => {
+  const { lookup } = l10nFactory({
+    exact: {},
+    patterns: [
+      ['^Command: (.+)$', '命令：$1'],
+      ['^Couldn’t open “(.+?)”: (.+)$', '无法打开「$1」：$2'],
+    ],
+  });
+  // A command keeps its spaces, line ends and quotes: it is shown so that the user sees what will run.
+  const command = 'printf "a   b"\n  && echo “done”…';
+  assert.equal(lookup(`Command: ${command}`), `命令：${command}`);
+  assert.equal(lookup(`Command: ${command}`), `命令：${command}`);
+  assert.equal(lookup('Couldn’t open “my  file”: it’s gone…'), '无法打开「my  file」：it’s gone…');
+  // The fixed words of a sentence are still found whatever their spaces and quotes are; the
+  // parts are then the ones of the text with plain spaces and quotes, as before.
+  assert.equal(lookup('  Command:   ls   -la  '), '  命令：ls -la  ');
+  assert.equal(lookup('Couldn\'t open "my  file": gone'), '无法打开「my file」：gone');
 });

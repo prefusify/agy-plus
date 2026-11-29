@@ -91,6 +91,9 @@ step3=  3. 按页面上的提示重启 Antigravity，功能就生效了。
 how-to-remove=要卸载，在 PowerShell 里运行：
 not-installed=agy-plus 还没有安装。请先运行安装命令。
 client-running=Antigravity 还在运行。请退出并重新打开它，否则它连不上服务器。
+skills-left1=有内置技能没能放回，仍保留在：{0}
+skills-left2=请退出 Antigravity，再把里面的文件夹移到：{0}
+task-left=计划任务 {0} 没能删除（它是在管理员窗口里登记的）。请打开管理员 PowerShell 窗口，再运行一次卸载命令。
 removed=agy-plus 已卸载。
 kept=你选过的功能还保留在这个文件夹里，重新安装后会恢复：
 how-to-purge=想连它一起删掉，运行：
@@ -129,6 +132,9 @@ step3=  3. Restart Antigravity when the page asks you to. The features are then 
 how-to-remove=To remove agy-plus, run this in PowerShell:
 not-installed=agy-plus is not installed. Run the install command first.
 client-running=Antigravity is still running. Quit and reopen it, or it cannot reach its servers.
+skills-left1=Some builtin skills could not be put back. They are kept in: {0}
+skills-left2=Quit Antigravity and move the folders in it into: {0}
+task-left=the task "{0}" could not be removed (it was registered from an administrator window). Open PowerShell as administrator and run the uninstall command again.
 removed=agy-plus was removed.
 kept=The features you chose are kept in this folder and come back after a new install:
 how-to-purge=To delete it too, run:
@@ -384,40 +390,70 @@ unknown-argument=unknown argument: {0}
   }
 
   # Used only when the program itself can no longer run: remove the task, stop the daemon,
-  # clear the variables that still point at the default ports, and remove the files.
+  # clear the variables that still point at our ports, put the builtin skills back, and
+  # remove the files.
   function Remove-ByHand([bool]$Purge) {
     $ErrorActionPreference = 'Continue'
+    Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+    $taskLeft = [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
     $app = Join-Path $DataDir 'app'
     Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
       Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.CommandLine.Contains(' daemon') } |
       ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-    $defaults = [ordered]@{
-      CLOUD_CODE_URL      = 'http://127.0.0.1:47931'
-      AICODE_ENDPOINT_URL = 'http://127.0.0.1:47932'
-      AGY_DEV_UI_URL      = 'http://127.0.0.1:47933'
+    # The ports in config.json, else the default ones.
+    $ports = @{ cloudcode = 47931; aicode = 47932; devui = 47933 }
+    try {
+      $saved = (Get-Content -LiteralPath (Join-Path $DataDir 'config.json') -Raw -ErrorAction Stop | ConvertFrom-Json).ports
+      foreach ($name in @($ports.Keys)) {
+        $property = $saved.PSObject.Properties[$name]
+        $port = 0
+        if ($property -and [int]::TryParse([string]$property.Value, [ref]$port) -and $port -ge 1024 -and $port -le 65535) { $ports[$name] = $port }
+      }
+    } catch { }
+    $ours = [ordered]@{
+      CLOUD_CODE_URL      = "http://127.0.0.1:$($ports['cloudcode'])"
+      AICODE_ENDPOINT_URL = "http://127.0.0.1:$($ports['aicode'])"
+      AGY_DEV_UI_URL      = "http://127.0.0.1:$($ports['devui'])"
     }
-    foreach ($name in $defaults.Keys) {
-      if ([Environment]::GetEnvironmentVariable($name, 'User') -eq $defaults[$name]) {
+    foreach ($name in $ours.Keys) {
+      if ([Environment]::GetEnvironmentVariable($name, 'User') -eq $ours[$name]) {
         [Environment]::SetEnvironmentVariable($name, $null, 'User')
       }
     }
 
+    # A skill folder is moved back, never copied and deleted: one that cannot be moved (a file
+    # in it is in use) stays in the backup, and the data folder then stays too.
     $builtin = if ($env:AGY_BUILTIN_DIR) { $env:AGY_BUILTIN_DIR } else { Join-Path $HOME '.gemini\antigravity\builtin' }
     $backup = Join-Path $DataDir 'skills-backup'
+    $skillsLeft = $false
     if ((Test-Path -LiteralPath $backup) -and (Test-Path -LiteralPath $builtin)) {
       $skills = Join-Path $builtin 'skills'
       New-Item -ItemType Directory -Path $skills -Force | Out-Null
       foreach ($folder in @(Get-ChildItem -LiteralPath $backup -Directory)) {
         $target = Join-Path $skills $folder.Name
-        if (-not (Test-Path -LiteralPath $target)) { Copy-Item -LiteralPath $folder.FullName -Destination $target -Recurse }
+        try {
+          # The app has unpacked the folder again: the backup is not needed.
+          if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction Stop }
+          else { Move-Item -LiteralPath $folder.FullName -Destination $target -ErrorAction Stop }
+        } catch {
+          $skillsLeft = $true
+        }
       }
-      Remove-Item -LiteralPath $backup -Recurse -Force
+      if ($skillsLeft) {
+        Say 'skills-left1' $backup
+        Say 'skills-left2' $skills
+      } else {
+        Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+      }
     }
-    Remove-Item -LiteralPath $app -Recurse -Force -ErrorAction SilentlyContinue
-    if ($Purge) { Remove-Item -LiteralPath $DataDir -Recurse -Force -ErrorAction SilentlyContinue }
+    foreach ($folder in @($app, "$app.new", "$app.old")) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($Purge -and -not $skillsLeft) { Remove-Item -LiteralPath $DataDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-ClientRunning) { Say 'client-running' }
+    # Said last: the variables are cleared and the daemon is stopped, but the task is still there.
+    if ($taskLeft) { Stop-Here 'task-left' $TaskName }
   }
 
   function Uninstall-AgyPlus([string[]]$Options) {
@@ -444,7 +480,6 @@ unknown-argument=unknown argument: {0}
     } else {
       Remove-ByHand $purge
       $byHand = $true
-      if (Test-ClientRunning) { Say 'client-running' }
     }
     Remove-Item -LiteralPath $RuntimeDir -Recurse -Force -ErrorAction SilentlyContinue
 

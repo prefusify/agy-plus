@@ -2,23 +2,13 @@
 // Every command is run with execFile and fixed arguments; nothing is passed through a shell.
 // This file is the macOS part; client-windows.mjs is the Windows part.
 
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as windows from './client-windows.mjs';
 import { ENV_NAMES } from './env.mjs';
+import { run, sleep } from './run.mjs';
 
 const onWindows = () => process.platform === 'win32';
-
-function run(file, args, options = {}) {
-  return new Promise((resolve) => {
-    execFile(file, args, { timeout: 8000, maxBuffer: 16 * 1024 * 1024, ...options }, (err, stdout) => {
-      resolve({ ok: !err, stdout: String(stdout || '') });
-    });
-  });
-}
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function plistValue(appPath, key) {
   const plist = path.join(appPath, 'Contents', 'Info.plist');
@@ -37,20 +27,26 @@ export async function appInfo(appPath) {
   };
 }
 
-/** Parse one line of `ps -axo pid=,lstart=,command=`. Exported for the tests. */
+/** Parse one line of `ps -axo pid=,uid=,lstart=,command=`. Exported for the tests. */
 export function parsePsLine(line) {
-  const m = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/.exec(line);
+  const m = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/.exec(line);
   if (!m) return null;
-  const startedAt = Date.parse(m[2]);
-  return { pid: Number(m[1]), startedAt: Number.isFinite(startedAt) ? startedAt : null, command: m[3] };
+  const startedAt = Date.parse(m[3]);
+  return { pid: Number(m[1]), uid: Number(m[2]), startedAt: Number.isFinite(startedAt) ? startedAt : null, command: m[4] };
 }
 
+/**
+ * The processes of this user. Another user of the machine may have the app open too (fast
+ * user switching); it is not ours to count as running, and not ours to quit.
+ */
 async function processes() {
-  const { ok, stdout } = await run('/bin/ps', ['-axo', 'pid=,lstart=,command='], {
+  const { ok, stdout } = await run('/bin/ps', ['-axo', 'pid=,uid=,lstart=,command='], {
+    timeout: 8000,
     env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
   });
   if (!ok) return [];
-  return stdout.split('\n').map(parsePsLine).filter(Boolean);
+  const uid = process.getuid();
+  return stdout.split('\n').map(parsePsLine).filter((p) => p && p.uid === uid);
 }
 
 /** Pull NAME=value out of `ps eww` output. Exported for the tests. */
@@ -81,7 +77,7 @@ export async function clientState(appPath) {
   state.lsStartedAt = ls.startedAt;
   const arg = /--cloud_code_endpoint[= ](\S+)/.exec(ls.command);
   state.endpointArg = arg ? arg[1] : null;
-  const { stdout } = await run('/bin/ps', ['eww', '-o', 'command=', '-p', String(ls.pid)]);
+  const { stdout } = await run('/bin/ps', ['eww', '-o', 'command=', '-p', String(ls.pid)], { timeout: 8000 });
   for (const name of Object.values(ENV_NAMES)) state.env[name] = envFromPs(stdout, name);
   return state;
 }

@@ -282,6 +282,69 @@ test('subagents are paid at their own model and are part of the grand total', ()
   assert.equal(summary.total.cumulativeTotal.pricing.isEstimated, false);
 });
 
+/** A section that the language server has priced itself: its own costs and prices are in it. */
+function pricedSection(modelName, tokens, [inputPrice, outputPrice, cachePrice]) {
+  const out = section(modelName, tokens);
+  const cost = (category, price) => (out[category].estimatedCostUsd = (Number(out[category].tokens) * price) / 1e6);
+  out.estimatedCostUsd = cost('input', inputPrice) + cost('cacheRead', cachePrice) + cost('output', outputPrice);
+  cost('thinking', outputPrice);
+  cost('response', outputPrice);
+  Object.assign(out.pricing, { inputPricePerMillionTokens: inputPrice, outputPricePerMillionTokens: outputPrice, cacheReadPricePerMillionTokens: cachePrice, isEstimated: false });
+  return out;
+}
+
+test('a turn that the client has priced itself counts in the running totals', () => {
+  // The client knows the price of the first model and not of the second.
+  const own = [9, 0, 0];
+  const first = pricedSection('Some Model', { input: 1000 }, own);
+  const summary = {
+    turnCosts: {
+      b: { turn: section('Gemini 4 Neon (Low)', { input: 1000, response: 100 }), cumulativeTotal: section('Gemini 4 Neon (Low)', { input: 2000, response: 100 }) },
+      a: { turn: first, cumulativeTotal: pricedSection('Some Model', { input: 1000 }, own) },
+    },
+    subagentCosts: { one: pricedSection('Some Model', { input: 500 }, own), two: section('Gemini 3.8 Flash (Low)', { input: 4000 }) },
+    total: {
+      subagent: (() => {
+        const sum = section('unused', { input: 4500 });
+        delete sum.pricing;
+        return sum;
+      })(),
+      cumulativeTotal: section('Gemini 4 Neon (Low)', { input: 6500, response: 100 }),
+    },
+  };
+  const before = JSON.stringify(first, (key, value) => (typeof value === 'bigint' ? String(value) : value));
+  costRepricerFactory(TABLE)(summary);
+  // What the client priced is left as it is.
+  assert.equal(JSON.stringify(first, (key, value) => (typeof value === 'bigint' ? String(value) : value)), before);
+  const a = (1000 * 9) / 1e6;
+  const b = (1000 * 3 + 100 * 15) / 1e6;
+  near(summary.turnCosts.b.turn.estimatedCostUsd, b);
+  // The second running total is the first turn plus the second, and it is no estimate.
+  near(summary.turnCosts.b.cumulativeTotal.estimatedCostUsd, a + b);
+  near(summary.turnCosts.b.cumulativeTotal.input.estimatedCostUsd, (1000 * 9 + 1000 * 3) / 1e6);
+  assert.equal(summary.turnCosts.b.cumulativeTotal.pricing.isEstimated, false);
+  // The same for the subagents: one priced by the client, one from the price list.
+  const subagents = (500 * 9 + 4000 * 0.75) / 1e6;
+  near(summary.total.subagent.estimatedCostUsd, subagents);
+  near(summary.total.cumulativeTotal.estimatedCostUsd, a + b + subagents);
+});
+
+test('a turn without tokens does not take the place of the turn before it', () => {
+  // Both running totals are the same; the map of the client lists the empty turn first.
+  const summary = {
+    turnCosts: {
+      x: { turn: section('Gemini 4 Neon (Low)', {}), cumulativeTotal: section('Gemini 4 Neon (Low)', { input: 1000 }) },
+      y: { turn: section('Claude Sonnet 5.5 (Medium)', { input: 1000 }), cumulativeTotal: section('Claude Sonnet 5.5 (Medium)', { input: 1000 }) },
+    },
+  };
+  costRepricerFactory(TABLE)(summary);
+  const y = (1000 * 2) / 1e6;
+  near(summary.turnCosts.y.cumulativeTotal.estimatedCostUsd, y);
+  near(summary.turnCosts.x.cumulativeTotal.estimatedCostUsd, y);
+  assert.equal(summary.turnCosts.y.cumulativeTotal.pricing.isEstimated, false);
+  assert.equal(summary.turnCosts.x.cumulativeTotal.pricing.isEstimated, false);
+});
+
 test('a sum of subagents that the list does not explain stays empty', () => {
   const sum = section('unused', { input: 9999, response: 40 });
   delete sum.pricing;

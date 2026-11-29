@@ -271,7 +271,7 @@ All runtime data lives in the data directory: `~/Library/Application Support/agy
 
 | Path | Purpose |
 | --- | --- |
-| `config.json` | Your flag overrides, feature toggles, ports, and upstream URLs (editable by hand; auto-reloads) |
+| `config.json` | Your flag overrides, feature toggles, ports, and upstream URLs (editable by hand; auto-reloads. If it is saved as invalid JSON, the change is not applied, the earlier settings stay in use, and the settings page and `agy-plus status` say so) |
 | `state.json` | Last seen server flag snapshot and model display names |
 | `prices.json` | Cached price list from `models.dev` |
 | `skills-backup/` | Backup folder for disabled builtin skills |
@@ -282,7 +282,8 @@ On macOS the LaunchAgent plist is `~/Library/LaunchAgents/dev.agy-plus.daemon.pl
 
 ### Known Limitations on Windows
 
-- **The variables stay after a restart of the computer**: Windows keeps user environment variables in the registry. The daemon starts at login and serves them again; if it cannot start, Antigravity cannot reach its servers. Run the uninstall command, or the commands in FAQ 2, to recover.
+- **The variables stay after a restart of the computer**: Windows keeps user environment variables in the registry. The daemon starts at login and serves them again. A daemon that cannot start (a port is taken or reserved by the system, the data folder cannot be used, and so on) clears the three variables first, so an Antigravity opened afterwards connects to Google directly. Only when not even `runtime\node.exe` can run do the variables stay, and Antigravity cannot reach its servers: run the uninstall command, or the commands in FAQ 2, to recover.
+- **Explorer restarts Antigravity**: the restart button of the settings page and the restart at uninstall ask the windows to close, and then have Explorer open the app, as a click in the Start menu does (the environment of now, normal rights). An uninstall that runs outside the desktop session (over SSH, for example) does not restart it: quit and reopen it yourself.
 - Tested on x64 only; Windows on ARM is untested.
 - The app is looked for where the per-user installer puts it (`%LOCALAPPDATA%\Programs\Antigravity`). If it is installed elsewhere, set `appPath` in `config.json` to the installation folder.
 - The tested versions in the curated list refer to macOS. On Windows, the AGY Plus page, the Developer settings page, and the Chinese interface are confirmed. The two computer-use features are untested on Windows.
@@ -296,7 +297,7 @@ npm test
 The test suite runs completely isolated in memory and temporary folders — it never calls `launchctl`, changes the registry or Task Scheduler, touches your real settings directory, or makes network requests. It runs on macOS and Windows.
 
 - **Forwarding & rewriting**: [`src/forward.mjs`](src/forward.mjs) (HTTP proxy & title prompt rewrite), [`src/patch.mjs`](src/patch.mjs) (flag & per-model template patching), [`src/skills.mjs`](src/skills.mjs) (builtin skill folder manager), [`src/daemon.mjs`](src/daemon.mjs) (daemon lifecycle)
-- **System-specific parts**: [`src/platform.mjs`](src/platform.mjs) (installation paths), [`src/env.mjs`](src/env.mjs) (login-session variables), [`src/peer.mjs`](src/peer.mjs) (caller check), [`src/client.mjs`](src/client.mjs) & [`src/client-windows.mjs`](src/client-windows.mjs) (inspecting and restarting the client), [`src/launchd.mjs`](src/launchd.mjs) & [`src/taskscheduler.mjs`](src/taskscheduler.mjs) (login item)
+- **System-specific parts**: [`src/run.mjs`](src/run.mjs) (running other programs, atomic file writes), [`src/platform.mjs`](src/platform.mjs) (installation paths), [`src/env.mjs`](src/env.mjs) (login-session variables), [`src/peer.mjs`](src/peer.mjs) (caller check), [`src/client.mjs`](src/client.mjs) & [`src/client-windows.mjs`](src/client-windows.mjs) (inspecting and restarting the client), [`src/launchd.mjs`](src/launchd.mjs) & [`src/taskscheduler.mjs`](src/taskscheduler.mjs) (login item)
 - **UI injection & Settings page**: [`src/bundle.mjs`](src/bundle.mjs) (reads embedded UI assets from the language server binary), [`src/uipatch.mjs`](src/uipatch.mjs) (context indicator & cost repricer), [`src/settingspage.mjs`](src/settingspage.mjs) (`AGY Plus` settings page), [`src/uiserver.mjs`](src/uiserver.mjs) (asset server & settings API)
 - **Localization & catalog**: [`src/l10n.mjs`](src/l10n.mjs) & [`src/l10n/zh-CN.json`](src/l10n/zh-CN.json) (Chinese translator & string table), [`src/catalog.json`](src/catalog.json) (curated feature catalog), [`tools/l10n-candidates.mjs`](tools/l10n-candidates.mjs) (scans updated client bundles for untranslated strings)
 

@@ -42,11 +42,12 @@ export const L10N_ATTRIBUTES = Object.freeze([
  * imports, and it writes text only with nodeValue and setAttribute.
  *
  * `data` is { exact: { english: chinese }, patterns: [[regexSource, replacement], ...], inline?: { template: chinese } }.
+ * `keep` is { attribute: [values] }: the values that stay as the client wrote them (see `comparedValues`).
  * @returns {{ start(doc): void, stop(): void, lookup(text): string|null, modeOf(el): number,
  *   translateMenu(items): Array, translateNotification(options): object,
  *   wrapContextMenu(bridge): Function|undefined, wrapNotificationSend(bridge): Function|undefined }}
  */
-export function l10nFactory(data, attrs) {
+export function l10nFactory(data, attrs, keep) {
   const exact = data && data.exact && typeof data.exact === 'object' ? data.exact : {};
   const inline = data && data.inline && typeof data.inline === 'object' && !Array.isArray(data.inline) ? data.inline : null;
   const own = Object.prototype.hasOwnProperty;
@@ -54,6 +55,7 @@ export function l10nFactory(data, attrs) {
     Array.isArray(attrs) && attrs.length > 0
       ? attrs
       : ['title', 'placeholder', 'aria-label', 'aria-description', 'aria-placeholder', 'aria-valuetext', 'aria-roledescription', 'alt', 'data-tooltip', 'data-slot-out'];
+  const KEEP = keep && typeof keep === 'object' ? keep : {};
   const MAX_CHARS = 1000;
   const MAX_CACHE = 5000;
 
@@ -96,24 +98,26 @@ export function l10nFactory(data, attrs) {
     return out;
   }
 
-  const exactNorm = Object.create(null);
-  for (const key of Object.keys(exact)) {
-    const val = exact[key];
-    if (typeof val !== 'string' || val === '') continue;
-    const nk = normPunct(key);
-    if (nk !== key && !own.call(exact, nk) && !own.call(exactNorm, nk)) exactNorm[nk] = val;
-  }
+  const filled = (value) => typeof value === 'string' && value !== '';
 
-  const inlineNorm = Object.create(null);
-  let hasInline = false;
-  if (inline) {
-    for (const key of Object.keys(inline)) {
-      const val = inline[key];
-      if (typeof val !== 'string' || val === '') continue;
-      hasInline = true;
+  /** The entries of a table whose key has typographic marks, under the key with plain ones (where that key is free). */
+  function plainKeys(table) {
+    const out = Object.create(null);
+    for (const key of Object.keys(table)) {
       const nk = normPunct(key);
-      if (nk !== key && !own.call(inline, nk) && !own.call(inlineNorm, nk)) inlineNorm[nk] = val;
+      if (filled(table[key]) && nk !== key && !own.call(table, nk) && !(nk in out)) out[nk] = table[key];
     }
+    return out;
+  }
+  const exactNorm = plainKeys(exact);
+  const inlineNorm = plainKeys(inline || {});
+  const hasInline = inline !== null && Object.keys(inline).some((key) => filled(inline[key]));
+
+  /** The entry of a table for a key, as it is or with plain marks; null when there is none. */
+  function entryOf(table, norm, key) {
+    const nKey = normPunct(key);
+    const out = own.call(table, key) ? table[key] : own.call(table, nKey) ? table[nKey] : norm[nKey];
+    return filled(out) ? out : null;
   }
 
   // ---- the word list --------------------------------------------------------------------
@@ -270,6 +274,7 @@ export function l10nFactory(data, attrs) {
     const loose = wordCount <= 1 && !structured;
     const item = {
       re,
+      source: row[0],
       to: row[1],
       fixed: fixedPart(src),
       weight: ft.text.length,
@@ -286,25 +291,26 @@ export function l10nFactory(data, attrs) {
   const forLetter = Object.create(null);
   for (const letter of Object.keys(byFirstLetter)) forLetter[letter] = byFirstLetter[letter].concat(forAnyText).sort(moreParticular);
 
-  /** The Chinese form of a text without outer spaces, or null. */
-  function translate(key) {
-    if (own.call(exact, key)) {
-      const out = exact[key];
-      return typeof out === 'string' && out !== '' ? out : null;
-    }
+  /**
+   * The Chinese form of a text, or null. `raw` is the text as the page has it, without outer
+   * spaces; `key` is the same with every run of spaces made one space.
+   */
+  function translate(key, raw) {
+    const found = entryOf(exact, exactNorm, key);
+    if (found !== null) return found;
     const nKey = normPunct(key);
-    if (nKey !== key && own.call(exact, nKey)) {
-      const out = exact[nKey];
-      return typeof out === 'string' && out !== '' ? out : null;
-    }
-    if (own.call(exactNorm, nKey)) {
-      const out = exactNorm[nKey];
-      return typeof out === 'string' && out !== '' ? out : null;
-    }
     for (const item of forLetter[nKey[0]] || forAnyText) {
       if (item.fixed !== '' && nKey.indexOf(item.fixed) === -1) continue;
-      const match = item.re.exec(nKey);
+      let match = item.re.exec(nKey);
       if (!match || (item.loose && match.slice(1).some(isProse))) continue;
+      // What a pattern takes out of the text (a command, a name) goes into the Chinese text as
+      // the page has it, with its own spaces, line ends and quotes - when the text as it is
+      // gives the same parts. Which pattern is used never depends on it.
+      if (raw !== nKey) {
+        const asIs = (item.raw || (item.raw = new RegExp(item.source, 's'))).exec(raw);
+        const same = (part, i) => i === 0 || (part === undefined ? match[i] === undefined : normPunct(part.replace(/\s+/g, ' ')) === match[i]);
+        if (asIs && asIs.every(same)) match = asIs;
+      }
       // Every pattern matches the whole text, and a replacement holds only $1 to $9.
       return item.to.replace(/\$([1-9])/g, (_, n) => match[Number(n)] ?? '');
     }
@@ -317,11 +323,12 @@ export function l10nFactory(data, attrs) {
     if (typeof text !== 'string' || text.length < 2 || text.length > MAX_CHARS) return null;
     // Without a Latin letter there is nothing to translate. This is also true for our own Chinese text.
     if (!/[A-Za-z]/.test(text)) return null;
-    const key = text.replace(/\s+/g, ' ').trim();
+    const raw = text.trim();
+    const key = raw.replace(/\s+/g, ' ');
     if (key.length < 2) return null;
-    let out = cache.get(key);
+    let out = cache.get(raw);
     if (out === undefined) {
-      out = translate(key);
+      out = translate(key, raw);
       if (cache.size >= MAX_CACHE) {
         let drop = MAX_CACHE >> 1;
         for (const k of cache.keys()) {
@@ -329,7 +336,7 @@ export function l10nFactory(data, attrs) {
           if (--drop <= 0) break;
         }
       }
-      cache.set(key, out);
+      cache.set(raw, out);
     }
     if (out === null || out === key) return null;
     return /^\s*/.exec(text)[0] + out + /\s*$/.exec(text)[0];
@@ -387,6 +394,9 @@ export function l10nFactory(data, attrs) {
     'voice-transcript-summary-lead': 1,
     'voice-transcript-summary-point': 1,
     'markdown-frontmatter': 1,
+    // What a browser subagent says it does and thinks, in its own words (2.36.0).
+    'browser-subagent-step': 1,
+    'browser-subagent-thinking': 1,
   };
   // Content containers whose own aria-label/title is fixed client UI (not raw user text).
   const CONTENT_OWN_ATTRS_IDS = {
@@ -575,18 +585,32 @@ export function l10nFactory(data, attrs) {
           ? OPEN
           : CONTENT;
 
-  /** CLOSED, CONTENT or OPEN for the text and children of `el`, from `el` and everything above it. */
-  function modeOf(el) {
-    let decided = null;
-    let control = false;
+  /**
+   * CLOSED, CONTENT or OPEN for the text and children of `el`, from `el` and everything above
+   * it. `modes` keeps the answers; it is good for as long as the page does not change.
+   */
+  function modeOf(el, modes = new Map()) {
+    const chain = [];
+    let base = OPEN;
     for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentNode) {
+      const known = modes.get(cur);
+      if (known !== undefined) {
+        base = known;
+        break;
+      }
       const kind = kindOf(cur);
-      if (kind === CLOSED || kind === CLOSED_CHILDREN) return CLOSED;
-      if (decided !== null) continue;
-      if (kind === CONTROL) control = true;
-      else if (kind === CONTENT || kind === CONTENT_OWN_ATTRS) decided = control ? OPEN : CONTENT;
+      if (kind === CLOSED || kind === CLOSED_CHILDREN) {
+        modes.set(cur, CLOSED);
+        base = CLOSED;
+        break;
+      }
+      chain.push([cur, kind]);
     }
-    return decided === null ? OPEN : decided;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      base = below(base, chain[i][1]);
+      modes.set(chain[i][0], base);
+    }
+    return base;
   }
 
   // ---- writing --------------------------------------------------------------------------
@@ -658,15 +682,8 @@ export function l10nFactory(data, attrs) {
     for (let i = 1; i <= slots; i++) raw += `{${i}}${rawParts[i]}`;
     if (raw.length > MAX_CHARS) return false;
     const key = raw.replace(/\s+/g, ' ').trim();
-    let tpl = null;
-    if (own.call(inline, key)) {
-      tpl = inline[key];
-    } else {
-      const nKey = normPunct(key);
-      if (own.call(inline, nKey)) tpl = inline[nKey];
-      else if (own.call(inlineNorm, nKey)) tpl = inlineNorm[nKey];
-    }
-    if (typeof tpl !== 'string' || tpl === '') return false;
+    const tpl = entryOf(inline, inlineNorm, key);
+    if (tpl === null) return false;
     const found = [...tpl.matchAll(/\{(\d+)\}/g)].map((m) => Number(m[1]));
     if (found.length !== slots || !found.every((n, i) => n === i + 1)) return false;
     const zhParts = tpl.split(/\{[1-6]\}/);
@@ -715,7 +732,8 @@ export function l10nFactory(data, attrs) {
 
   function translateAttribute(el, name) {
     const value = el.getAttribute(name);
-    if (value === null) return;
+    // A value that the code of the client compares with a text stays as the client wrote it.
+    if (value === null || (Array.isArray(KEEP[name]) && KEEP[name].indexOf(value) !== -1)) return;
     const out = lookup(value);
     if (out !== null) el.setAttribute(name, out);
   }
@@ -752,36 +770,9 @@ export function l10nFactory(data, attrs) {
   let failures = 0;
 
   function onRecords(records) {
-    // The structure of the page does not change while this runs, so each ancestor mode is cached once.
+    // The structure of the page does not change while this runs, so each ancestor mode is found once.
     const modes = new Map();
-    const mode = (el) => {
-      if (!el || el.nodeType !== 1) return OPEN;
-      const found = modes.get(el);
-      if (found !== undefined) return found;
-      const chain = [];
-      let cur = el;
-      let base = OPEN;
-      while (cur && cur.nodeType === 1) {
-        const cached = modes.get(cur);
-        if (cached !== undefined) {
-          base = cached;
-          break;
-        }
-        const kind = kindOf(cur);
-        if (kind === CLOSED || kind === CLOSED_CHILDREN) {
-          modes.set(cur, CLOSED);
-          base = CLOSED;
-          break;
-        }
-        chain.push([cur, kind]);
-        cur = cur.parentNode;
-      }
-      for (let i = chain.length - 1; i >= 0; i--) {
-        base = below(base, chain[i][1]);
-        modes.set(chain[i][0], base);
-      }
-      return base;
-    };
+    const mode = (el) => modeOf(el, modes);
     const hasRelevantTextChild = (el) => {
       for (let c = el.firstChild; c; c = c.nextSibling) {
         if (c.nodeType === 3 && (originals.has(c) || /[A-Za-z]/.test(c.nodeValue || ''))) return true;
@@ -846,12 +837,10 @@ export function l10nFactory(data, attrs) {
   }
 
   // A mistake here must never disturb the page. After some failures the translator stops.
-  function safely(records) {
+  function safely(work) {
     if (!observer) return;
     try {
-      onRecords(records);
-      // What is waiting now are the changes that were made just above.
-      if (observer) observer.takeRecords();
+      work();
     } catch (error) {
       failures += 1;
       try {
@@ -860,6 +849,10 @@ export function l10nFactory(data, attrs) {
         // nothing else to do
       }
       if (failures >= 5) stop();
+    } finally {
+      // What is waiting now are the changes that were made just above, also by a step that
+      // failed half way. Taken for changes of the page, our Chinese would become its "English".
+      if (observer) observer.takeRecords();
     }
   }
 
@@ -875,19 +868,9 @@ export function l10nFactory(data, attrs) {
         seen.add(item);
         try {
           const next = Object.assign({}, item);
-          if (next.type !== 'separator') {
-            if (typeof next.label === 'string') {
-              const out = lookup(next.label);
-              if (out !== null) next.label = out;
-            }
-            if (typeof next.sublabel === 'string') {
-              const out = lookup(next.sublabel);
-              if (out !== null) next.sublabel = out;
-            }
-            if (typeof next.toolTip === 'string') {
-              const out = lookup(next.toolTip);
-              if (out !== null) next.toolTip = out;
-            }
+          for (const name of next.type === 'separator' ? [] : ['label', 'sublabel', 'toolTip']) {
+            const out = lookup(next[name]);
+            if (out !== null) next[name] = out;
           }
           if (Array.isArray(next.submenu)) next.submenu = translateMenu(next.submenu, depth + 1, seen);
           return next;
@@ -913,13 +896,9 @@ export function l10nFactory(data, attrs) {
     try {
       const next = Object.assign({}, options);
       const question = typeof next.title === 'string' && QUESTION_TITLES[next.title] === 1;
-      if (typeof next.title === 'string') {
-        const out = lookup(next.title);
-        if (out !== null) next.title = out;
-      }
-      if (typeof next.body === 'string' && (!question || QUESTION_FALLBACKS[next.body] === 1)) {
-        const out = lookup(next.body);
-        if (out !== null) next.body = out;
+      for (const name of question && QUESTION_FALLBACKS[next.body] !== 1 ? ['title'] : ['title', 'body']) {
+        const out = lookup(next[name]);
+        if (out !== null) next[name] = out;
       }
       return next;
     } catch {
@@ -931,35 +910,20 @@ export function l10nFactory(data, attrs) {
   // contextBridge makes `window.electronNative` and `window.nativeNotifications` read-only and
   // frozen, so the bridges themselves cannot be replaced.
 
+  // translateMenu and translateNotification give back what they got when they fail.
   function wrapContextMenu(nativeBridge) {
     if (!nativeBridge || typeof nativeBridge.showContextMenu !== 'function') return undefined;
-    return function (items, ...rest) {
-      let translated = items;
-      try {
-        translated = translateMenu(items);
-      } catch {
-        translated = items;
-      }
-      return nativeBridge.showContextMenu(translated, ...rest);
-    };
+    return (items, ...rest) => nativeBridge.showContextMenu(translateMenu(items), ...rest);
   }
 
   function wrapNotificationSend(notifBridge) {
     if (!notifBridge || typeof notifBridge.send !== 'function') return undefined;
-    return function (options, ...rest) {
-      let translated = options;
-      try {
-        translated = translateNotification(options);
-      } catch {
-        translated = options;
-      }
-      return notifBridge.send(translated, ...rest);
-    };
+    return (options, ...rest) => notifBridge.send(translateNotification(options), ...rest);
   }
 
   function start(doc) {
     if (observer || !doc || !doc.documentElement || typeof MutationObserver !== 'function') return;
-    observer = new MutationObserver(safely);
+    observer = new MutationObserver((records) => safely(() => onRecords(records)));
     observer.observe(doc.documentElement, {
       subtree: true,
       childList: true,
@@ -967,16 +931,7 @@ export function l10nFactory(data, attrs) {
       attributes: true,
       attributeFilter: ATTRS,
     });
-    try {
-      walk(doc.documentElement, OPEN);
-      observer.takeRecords();
-    } catch (error) {
-      try {
-        console.error('[agy-plus] the translation failed:', error);
-      } catch {
-        // nothing else to do
-      }
-    }
+    safely(() => walk(doc.documentElement, OPEN));
   }
 
   function stop() {
@@ -994,7 +949,23 @@ const MAX_PATTERNS = 2000;
 const MAX_INLINE = 2000;
 const MAX_TEXT = 1000;
 
-/** A pattern must be simple enough that it cannot take long on any text. */
+/** The place of the "]" that closes the character class opening at `open`. */
+function classEnd(source, open) {
+  let i = open + 1;
+  if (source[i] === '^') i += 1;
+  if (source[i] === ']') i += 1;
+  while (i < source.length && source[i] !== ']') i += source[i] === '\\' ? 2 : 1;
+  return i;
+}
+
+/**
+ * A pattern must be simple enough that it cannot take long on any text. What takes long is a
+ * text that can be cut in many ways between the parts of a pattern that repeat without a
+ * limit ("+", "*", "{2,}"): the time grows with the length of the text to the power of their
+ * number. So there are few of them, at most three that take nearly every character (a dot, a
+ * negated class, \S \D \W); between every two something stands that must be there; and
+ * where both take a space, that something is more than spaces.
+ */
 export function isSafePattern(source) {
   if (typeof source !== 'string' || source.length < 3 || source.length > 300) return false;
   if (!source.startsWith('^') || !source.endsWith('$') || source.endsWith('\\$')) return false;
@@ -1002,35 +973,77 @@ export function isSafePattern(source) {
   if (/^\^\s|\s\$$/.test(source)) return false;
   // No repeated group ((a+)+ and its relatives), and no reference back.
   if (/\)[+*{]/.test(source) || /\\[1-9]/.test(source)) return false;
-  // No adjacent unbounded wildcards and at most 4 unbounded wildcard groups (prevents polynomial backtracking).
-  if (/\((?:\?:)?\.[+*]\??\)\((?:\?:)?\.[+*]\??\)/.test(source)) return false;
-  if ((source.match(/\((?:\?:)?\.[+*]\??\)/g) || []).length > 4) return false;
-  // No choice outside a group: it would make the two ends free.
-  let depth = 0;
-  let inClass = false;
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
-    if (ch === '\\') {
-      i += 1;
-      continue;
-    }
-    if (inClass) {
-      if (ch === ']') inClass = false;
-      continue;
-    }
-    if (ch === '[') inClass = true;
-    else if (ch === '(') depth += 1;
-    else if (ch === ')') depth -= 1;
-    else if (ch === '|' && depth === 0) return false;
-    if (depth < 0) return false;
-  }
-  if (depth !== 0 || inClass) return false;
   try {
     new RegExp(source);
   } catch {
     return false;
   }
-  return true;
+  // What must stand between the last repeat and the place we are at, on every way through
+  // the pattern that leads here: nothing, only spaces, or text.
+  const RANK = { nothing: 0, spaces: 1, text: 2 };
+  let between = 'text';
+  let lastTakesSpace = false;
+  let repeats = 0;
+  let wide = 0;
+  const groups = [];
+  for (let i = 1; i < source.length - 1; ) {
+    const ch = source[i];
+    if (ch === '(') {
+      const mark = /^\((?:\?(?:[:=!]|<[=!]|<[A-Za-z_]\w*>))?/.exec(source.slice(i))[0];
+      groups.push({ lookaround: /[=!]$/.test(mark), between, lastTakesSpace, ways: [] });
+      i += mark.length;
+    } else if (ch === '|') {
+      // A choice outside every group would make the two ends of the pattern free.
+      const group = groups[groups.length - 1];
+      if (!group) return false;
+      group.ways.push([between, lastTakesSpace]);
+      ({ between, lastTakesSpace } = group);
+      i += 1;
+    } else if (ch === ')') {
+      const group = groups.pop();
+      const optional = source[i + 1] === '?';
+      // A group that only looks ahead or back takes nothing of the text. Past another group,
+      // every way through it counts, and the way around it when the text can do without it.
+      if (group.lookaround) group.ways = [];
+      else if (optional) group.ways.push([group.between, group.lastTakesSpace]);
+      if (group.lookaround) ({ between, lastTakesSpace } = group);
+      for (const [way, takes] of group.ways) {
+        if (RANK[way] < RANK[between]) between = way;
+        lastTakesSpace = lastTakesSpace || takes;
+      }
+      i += optional ? (source[i + 2] === '?' ? 3 : 2) : 1;
+    } else if (ch === '^' || ch === '$') {
+      i += 1;
+    } else {
+      // One part: an escape, a class or a character. Can it be a space? Nearly anything?
+      let end = i + 1;
+      let takesSpace = ch === ' ' || ch === '.';
+      let isWide = ch === '.';
+      if (ch === '\\') {
+        end = i + 2;
+        takesSpace = 'sDW'.includes(source[i + 1]);
+        isWide = 'SDW'.includes(source[i + 1]);
+      } else if (ch === '[') {
+        end = classEnd(source, i) + 1;
+        isWide = source[i + 1] === '^';
+        takesSpace = / |\\s/.test(source.slice(i, end)) !== isWide;
+      }
+      const count = /^(?:[+*?]|\{(\d+)(,(\d*))?\})\??/.exec(source.slice(end));
+      const sign = count ? count[0][0] : '';
+      if (sign === '+' || sign === '*' || (sign === '{' && count[2] !== undefined && count[3] === '')) {
+        if (between === 'nothing' || (between === 'spaces' && lastTakesSpace && takesSpace)) return false;
+        repeats += 1;
+        if (isWide) wide += 1;
+        lastTakesSpace = takesSpace;
+        between = 'nothing';
+      } else if (sign !== '?' && !(sign === '{' && count[1] === '0')) {
+        // It must be there. A part that can be a space counts as one.
+        between = takesSpace && between !== 'text' ? 'spaces' : 'text';
+      }
+      i = end + (count ? count[0].length : 0);
+    }
+  }
+  return repeats <= 6 && wide <= 3;
 }
 
 /** How many groups a pattern has. */
@@ -1113,6 +1126,39 @@ export function loadDictionary(file) {
 }
 
 /**
+ * The values of our attributes that the code of the client itself looks at: { attribute: [values] }.
+ * The client compares what getAttribute gives with a text (2.36.0: a field asks whether the
+ * focus went to the element with the aria-label "Cancel", and saves what was typed if not), or
+ * finds elements by the value. Such a value must stay as the client wrote it, so the
+ * translator leaves it alone. They are read from the script that is served, not from a list
+ * of ours: the next version of the client may compare others.
+ */
+export function comparedValues(source) {
+  const out = {};
+  const add = (name, value) => {
+    if (!L10N_ATTRIBUTES.includes(name) || !/[A-Za-z]/.test(value)) return;
+    if (!out[name]) out[name] = [];
+    if (!out[name].includes(value)) out[name].push(value);
+  };
+  const text = String.raw`(["'])((?:(?!\1)[^\\\n]){1,200})\1`;
+  const after = new RegExp(String.raw`^\s*[!=]==?\s*${text}`);
+  const before = new RegExp(String.raw`${text}\s*[!=]==?\s*[\w$.?]{1,60}$`);
+  const call = /getAttribute\(\s*["']([a-z-]+)["']\s*\)/g;
+  let m;
+  while ((m = call.exec(source)) !== null) {
+    const next = after.exec(source.slice(call.lastIndex, call.lastIndex + 220));
+    if (next) add(m[1], next[2]);
+    // `"Cancel"===a.getAttribute(...)`: the text stands before the call.
+    const previous = before.exec(source.slice(Math.max(0, m.index - 280), m.index));
+    if (previous) add(m[1], previous[2]);
+  }
+  // A selector such as [aria-label="Close"], in whatever quotes the script has it.
+  const selector = new RegExp(String.raw`\[(${L10N_ATTRIBUTES.join('|')})[~|^$*]?=\\?["']?([^"'\]\\]{1,200})\\?["']?\]`, 'g');
+  while ((m = selector.exec(source)) !== null) add(m[1], m[2]);
+  return out;
+}
+
+/**
  * Wrap the single Electron preload IPC call sites for native context menus and OS notifications
  * when each anchor appears uniquely in `main.js`. Electron's `contextBridge.exposeInMainWorld`
  * defines `window.electronNative` and `window.nativeNotifications` non-writable/non-configurable
@@ -1148,11 +1194,12 @@ function patchIpcCalls(source) {
  */
 export function patchL10n(source, data) {
   if (!isDictionary(data)) return { ok: false, reason: 'there is no word list' };
+  const keep = comparedValues(source);
   const base = patchIpcCalls(source);
   // The translator is made once for each page load. A failure while it is made changes nothing.
   const code =
     '\n;(()=>{try{if(!globalThis.__agyPlusL10n){globalThis.__agyPlusL10n=(' +
     l10nFactory.toString() +
-    `)(${JSON.stringify(data)},${JSON.stringify(L10N_ATTRIBUTES)});globalThis.__agyPlusL10n.start(document)}}catch(e){try{console.error("[agy-plus]",e)}catch(_){}}})();\n`;
+    `)(${JSON.stringify(data)},${JSON.stringify(L10N_ATTRIBUTES)},${JSON.stringify(keep)});globalThis.__agyPlusL10n.start(document)}}catch(e){try{console.error("[agy-plus]",e)}catch(_){}}})();\n`;
   return { ok: true, source: base + code };
 }

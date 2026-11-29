@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import test from 'node:test';
 import { API_PREFIX } from '../src/api.mjs';
 import { files, loadConfig } from '../src/config.mjs';
 import { computePending, ping, startDaemon } from '../src/daemon.mjs';
 import { TITLE_NEW } from '../src/forward.mjs';
 import { BUILTIN_GUIDELINES_TEMPLATE, BUILTIN_SLASH_COMMANDS_TEMPLATE } from '../src/patch.mjs';
-import { close, fakeApp, fakePageScript, fakeRunner, freePorts, listen, request, sleep, tempHome, titleRequest, waitFor } from './helpers.mjs';
+import { close, fakeApp, fakeLanguageServer, fakePageScript, fakeRunner, freePorts, listen, request, sleep, tempHome, titleRequest, waitFor } from './helpers.mjs';
 
 /**
  * A fake Google: answers the two flag paths and one ordinary path. `flags` is its flag list.
@@ -326,6 +327,73 @@ test('a port taken by another program stops the start and removes stale variable
   assert.equal(await ping(ctx.ports.cloudcode), null);
 });
 
+test('the agy-plus of another user on our ports is not ours: the start stops, and stale variables are removed', async (t) => {
+  const ctx = await setup(t);
+  // Our own variables, left from an earlier run (Windows keeps them in the registry).
+  const stale = fakeRunner(all(ctx.ports));
+  const asked = [];
+  const isOurListener = async (port) => {
+    asked.push(port);
+    return false;
+  };
+  await assert.rejects(ctx.start({ runner: stale, isOurListener }), (err) => err.code === 'PORT_IN_USE' && /another user/.test(err.message));
+  assert.deepEqual(asked, [ctx.ports.cloudcode]);
+  assert.deepEqual(stale.vars, {});
+  // When the owner cannot be found out, the other one counts as ours, as before.
+  const unknown = fakeRunner(all(ctx.ports));
+  assert.equal((await ctx.start({ runner: unknown, isOurListener: async () => null })).status, 'already-running');
+  assert.deepEqual(unknown.vars, all(ctx.ports));
+  // The daemon that serves was not touched.
+  assert.deepEqual(ctx.runner.vars, all(ctx.ports));
+  assert.ok(await ping(ctx.ports.devui));
+});
+
+test('a port that the system refuses stops the start and removes stale variables', async (t) => {
+  const ctx = await setup(t, { start: false });
+  Object.assign(ctx.runner.vars, all(ctx.ports));
+  // Windows refuses a port in a range it has set aside (for Hyper-V, for example) with EACCES.
+  const original = net.Server.prototype.listen;
+  t.after(() => {
+    net.Server.prototype.listen = original;
+  });
+  net.Server.prototype.listen = function listenOrRefuse(port, ...rest) {
+    if (port !== ctx.ports.aicode) return original.call(this, port, ...rest);
+    process.nextTick(() => this.emit('error', Object.assign(new Error('listen EACCES: permission denied'), { code: 'EACCES' })));
+    return this;
+  };
+  await assert.rejects(ctx.start(), (err) => err.code === 'PORT_UNAVAILABLE' && err.port === ctx.ports.aicode && /EACCES/.test(err.message));
+  assert.deepEqual(ctx.runner.vars, {});
+  net.Server.prototype.listen = original;
+  assert.equal(await ping(ctx.ports.cloudcode), null);
+});
+
+test('page files that can no longer be read take the page variable away at once', async (t) => {
+  const ctx = await setup(t);
+  assert.deepEqual(ctx.runner.vars, all(ctx.ports));
+  // An update of the app replaces its language server while the daemon runs.
+  fs.rmSync(fakeLanguageServer(loadConfig().appPath));
+  assert.equal((await request({ port: ctx.ports.devui, path: '/index.html' })).status, 500);
+  // Long before the round that looks at the variables once a minute.
+  await waitFor(() => !Object.hasOwn(ctx.runner.vars, 'AGY_DEV_UI_URL'), 2000);
+  assert.deepEqual(ctx.runner.vars, ours(ctx.ports));
+  assert.ok(ctx.logs.some((line) => line.startsWith('page files: ')));
+});
+
+test('a language server that an update has replaced is looked at within seconds, without a request', async (t) => {
+  const ctx = await setup(t);
+  const file = fakeLanguageServer(loadConfig().appPath);
+  const original = fs.readFileSync(file);
+  // The new program has no page archive that we can read.
+  fs.writeFileSync(file, Buffer.alloc(5000, 7));
+  await waitFor(() => !Object.hasOwn(ctx.runner.vars, 'AGY_DEV_UI_URL'), 2000);
+  assert.deepEqual(ctx.runner.vars, ours(ctx.ports));
+  assert.deepEqual((await ctx.handle.getState()).warnings.map((w) => w.code), ['page-unavailable']);
+  // The next one has it again.
+  fs.writeFileSync(file, Buffer.concat([original, Buffer.alloc(16, 1)]));
+  await waitFor(() => Object.hasOwn(ctx.runner.vars, 'AGY_DEV_UI_URL'), 2000);
+  assert.deepEqual(ctx.runner.vars, all(ctx.ports));
+});
+
 test('a change made in config.json by hand is picked up', async (t) => {
   const ctx = await setup(t, { flags: {} });
   const config = loadConfig();
@@ -339,6 +407,60 @@ test('a change made in config.json by hand is picked up', async (t) => {
   assert.ok(state.changedAt > 0);
   const res = await request({ port: ctx.ports.cloudcode, method: 'POST', path: '/v1internal:listExperiments', body: '{}' });
   assert.ok(parse(res).flags.some((f) => f.name === 'y' && f.boolValue === true));
+});
+
+test('a config.json that is not JSON changes nothing, and is picked up once it is corrected', async (t) => {
+  const ctx = await setup(t);
+  const good = fs.readFileSync(files.config(), 'utf8');
+  const broken = good.replace('{', '{,');
+  fs.writeFileSync(files.config(), broken);
+  await waitFor(() => ctx.logs.some((m) => m.includes('cannot be read as JSON')));
+  let state = await ctx.handle.getState();
+  assert.deepEqual(state.overrides, { x: true });
+  assert.deepEqual(state.warnings.filter((w) => w.code === 'config-invalid'), [{ code: 'config-invalid', detail: files.config() }]);
+  // The file is left as the user wrote it, for them to correct.
+  await sleep(100);
+  assert.equal(fs.readFileSync(files.config(), 'utf8'), broken);
+  assert.equal(ctx.logs.filter((m) => m.includes('cannot be read as JSON')).length, 1);
+
+  fs.writeFileSync(files.config(), JSON.stringify({ ...JSON.parse(good), flags: { x: true, y: true } }));
+  await waitFor(async () => (await ctx.handle.getState()).overrides.y === true);
+  state = await ctx.handle.getState();
+  assert.deepEqual(state.warnings.filter((w) => w.code === 'config-invalid'), []);
+
+  // A change made on the settings page while the file cannot be read keeps a copy of the file.
+  fs.writeFileSync(files.config(), 'oops');
+  await waitFor(() => ctx.logs.filter((m) => m.includes('cannot be read as JSON')).length === 2);
+  assert.equal((await ctx.post('flags', { changes: { z: true } })).status, 200);
+  assert.equal(fs.readFileSync(`${files.config()}.invalid`, 'utf8'), 'oops');
+  assert.deepEqual(loadConfig().flags, { x: true, y: true, z: true });
+  assert.deepEqual((await ctx.handle.getState()).warnings.filter((w) => w.code === 'config-invalid'), []);
+});
+
+test('a change of the variables that is asked for while the daemon stops does not set them again', async (t) => {
+  const runner = fakeRunner();
+  const get = runner.get;
+  let delay = 0;
+  runner.get = async (name) => {
+    if (delay) await sleep(delay);
+    return get(name);
+  };
+  const ctx = await setup(t, { runner });
+  assert.deepEqual(runner.vars, all(ctx.ports));
+  delay = 30;
+  // Rewriting is turned off: the forwarder variables are being cleared, slowly.
+  const off = ctx.post('enabled', { enabled: false }).catch(() => null);
+  await sleep(15);
+  const stopped = ctx.handle.stop();
+  // While that is still under way, rewriting is turned on again: the variables would be set once more.
+  const on = ctx.post('enabled', { enabled: true }).catch(() => null);
+  // A second caller of stop waits for the same end.
+  await Promise.all([stopped, ctx.handle.stop()]);
+  assert.deepEqual(runner.vars, {});
+  assert.equal(await ping(ctx.ports.devui), null);
+  await Promise.all([off, on]);
+  await sleep(150);
+  assert.deepEqual(runner.vars, {});
 });
 
 test('the server flag list survives a daemon restart', async (t) => {

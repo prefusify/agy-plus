@@ -94,9 +94,59 @@ test('an app update that unpacks a disabled skill refreshes the backup with the 
   assert.equal(fs.existsSync(path.join(skillsDir, 'antigravity_guide')), false);
 
   // Restoring brings back version-2, not version-1.
-  manager.restoreAll();
+  assert.deepEqual(manager.restoreAll(), { moved: [], restored: ['antigravity_guide'], left: [], skillsDir });
   assert.match(fs.readFileSync(path.join(skillsDir, 'antigravity_guide', 'SKILL.md'), 'utf8'), /version-2/);
   assert.equal(fs.existsSync(backupDir), false);
+});
+
+test('what a move that was cut short has left behind is no skill, and is removed', (t) => {
+  const { builtinDir, skillsDir, backupDir, writeSkill } = makeEnv(t);
+  writeSkill('antigravity_guide', 'Guide', 'version-1');
+  writeSkill('automation');
+  const manager = createSkillManager({ builtinDir, backupDir });
+  manager.reconcile(['antigravity_guide']);
+  // Half a copy on each side, under the name a copy has while it is made.
+  for (const parent of [skillsDir, backupDir]) {
+    fs.mkdirSync(path.join(parent, '.antigravity_guide.agy-plus-tmp'), { recursive: true });
+    fs.writeFileSync(path.join(parent, '.antigravity_guide.agy-plus-tmp', 'SKILL.md'), 'half');
+  }
+  assert.equal(isValidSkillName('.antigravity_guide.agy-plus-tmp'), false);
+  assert.deepEqual(manager.status(['antigravity_guide']).items.map((item) => item.name), ['antigravity_guide', 'automation']);
+  manager.reconcile(['antigravity_guide']);
+  assert.deepEqual(fs.readdirSync(backupDir), ['antigravity_guide']);
+  assert.deepEqual(fs.readdirSync(skillsDir).sort(), ['automation']);
+});
+
+test('a skill folder that cannot be moved stays whole where it is, and so does its backup', { skip: process.platform === 'win32' && 'needs POSIX permissions' }, (t) => {
+  const { builtinDir, skillsDir, backupDir, writeSkill } = makeEnv(t);
+  writeSkill('antigravity_guide', 'Guide', 'version-1');
+  const logs = [];
+  const manager = createSkillManager({ builtinDir, backupDir, log: (m) => logs.push(m) });
+  const read = (dir) => fs.readFileSync(path.join(dir, 'antigravity_guide', 'SKILL.md'), 'utf8');
+
+  try {
+    // The folder cannot leave builtin/skills: nothing is moved, and nothing is lost.
+    fs.chmodSync(skillsDir, 0o500);
+    assert.deepEqual(manager.reconcile(['antigravity_guide']), { moved: [], restored: [] });
+    assert.match(read(skillsDir), /version-1/);
+    assert.equal(fs.existsSync(path.join(backupDir, 'antigravity_guide')), false);
+    assert.match(logs[0], /could not move antigravity_guide/);
+
+    // Once it can be moved, it is; and a backup that cannot go back stays a whole backup.
+    fs.chmodSync(skillsDir, 0o700);
+    assert.deepEqual(manager.reconcile(['antigravity_guide']), { moved: ['antigravity_guide'], restored: [] });
+    fs.chmodSync(skillsDir, 0o500);
+    assert.deepEqual(manager.reconcile([]), { moved: [], restored: [] });
+    assert.match(read(backupDir), /version-1/);
+    // Uninstall is told which folders are still in the backup, and keeps the data directory then.
+    assert.deepEqual(manager.restoreAll().left, ['antigravity_guide']);
+    assert.match(read(backupDir), /version-1/);
+  } finally {
+    fs.chmodSync(skillsDir, 0o700);
+  }
+  assert.deepEqual(manager.reconcile([]), { moved: [], restored: ['antigravity_guide'] });
+  assert.match(read(skillsDir), /version-1/);
+  assert.equal(fs.existsSync(path.join(backupDir, 'antigravity_guide')), false);
 });
 
 test('missing .checksum is reported, and symlinks are never followed', (t) => {

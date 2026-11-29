@@ -12,6 +12,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { writeFileAtomic } from './run.mjs';
 import { isPriceTable, modelKey } from './uipatch.mjs';
 
 export const PRICES_URL = 'https://models.dev/api.json';
@@ -131,9 +132,7 @@ export function createPriceStore({ file, fetchList = fetchPriceList, log = () =>
 
   function save() {
     try {
-      const tmp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ source: PRICES_URL, provider: PRICES_PROVIDER, fetchedAt, models }), { mode: 0o600 });
-      fs.renameSync(tmp, file);
+      writeFileAtomic(file, JSON.stringify({ source: PRICES_URL, provider: PRICES_PROVIDER, fetchedAt, models }));
     } catch (err) {
       log(`prices: could not save the list (${err?.message || err})`);
     }

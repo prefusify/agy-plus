@@ -3,7 +3,6 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -30,6 +29,8 @@ requests of the agy command line pass through unchanged. See README.md.
 `;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** agy-plus runs on macOS and Windows. */
+const SUPPORTED = process.platform === 'darwin' || process.platform === 'win32';
 
 function fail(message) {
   console.error(`agy-plus: ${message}`);
@@ -37,7 +38,7 @@ function fail(message) {
 }
 
 function requireSupported() {
-  if (process.platform !== 'darwin' && process.platform !== 'win32') fail('agy-plus supports macOS and Windows only');
+  if (!SUPPORTED) fail('agy-plus supports macOS and Windows only');
 }
 
 /** How to clear one variable by hand, for the messages below. */
@@ -57,22 +58,30 @@ for (const arg of process.argv.slice(3)) {
  * that the next start of Antigravity connects directly. Uses nothing from src/.
  */
 function emergencyClear() {
-  if (process.platform !== 'darwin' && process.platform !== 'win32') return;
+  if (!SUPPORTED) return;
   const home =
     process.env.AGY_PLUS_HOME ||
     (process.platform === 'win32'
       ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy-plus')
       : path.join(os.homedir(), 'Library', 'Application Support', 'agy-plus'));
-  let ports = {};
-  try {
-    ports = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).ports || {};
-  } catch {
-    // defaults below
-  }
+  // The ports as config.mjs finds them: from config.json (also with a byte-order mark or in
+  // UTF-16), else the ones the daemon last ran on, else the defaults below.
+  const portsIn = (name) => {
+    try {
+      const raw = fs.readFileSync(path.join(home, name));
+      const text = raw[0] === 0xff && raw[1] === 0xfe ? raw.toString('utf16le') : raw.toString('utf8');
+      return JSON.parse(text.replace(/^\uFEFF/, '')).ports || null;
+    } catch {
+      return null;
+    }
+  };
+  const ports = portsIn('config.json') || portsIn('state.json') || {};
+  // A port is written into a PowerShell command below, so it must be a number and nothing else.
+  const port = (value, fallback) => (Number.isInteger(value) && value >= 1024 && value <= 65535 ? value : fallback);
   const ours = {
-    CLOUD_CODE_URL: `http://127.0.0.1:${ports.cloudcode || 47931}`,
-    AICODE_ENDPOINT_URL: `http://127.0.0.1:${ports.aicode || 47932}`,
-    AGY_DEV_UI_URL: `http://127.0.0.1:${ports.devui || 47933}`,
+    CLOUD_CODE_URL: `http://127.0.0.1:${port(ports.cloudcode, 47931)}`,
+    AICODE_ENDPOINT_URL: `http://127.0.0.1:${port(ports.aicode, 47932)}`,
+    AGY_DEV_UI_URL: `http://127.0.0.1:${port(ports.devui, 47933)}`,
   };
   for (const [name, value] of Object.entries(ours)) {
     try {
@@ -90,16 +99,25 @@ function emergencyClear() {
   }
 }
 
+/** The log: one file of at most 1 MB, and the one before it as daemon.log.1. */
 function makeLogger(file) {
+  const MAX_BYTES = 1024 * 1024;
+  let size = 0;
   try {
-    if (fs.statSync(file).size > 1024 * 1024) fs.renameSync(file, `${file}.1`);
+    size = fs.statSync(file).size;
   } catch {
     // no log yet
   }
   return (message) => {
     const line = `[${new Date().toISOString()}] ${message}\n`;
     try {
+      // A daemon runs for weeks, so the size is also looked at while it runs.
+      if (size > MAX_BYTES) {
+        fs.renameSync(file, `${file}.1`);
+        size = 0;
+      }
       fs.appendFileSync(file, line, { mode: 0o600 });
+      size += Buffer.byteLength(line);
     } catch {
       // logging must never stop the daemon
     }
@@ -107,41 +125,55 @@ function makeLogger(file) {
   };
 }
 
-function apiGet(port, pathname) {
-  return new Promise((resolve) => {
-    const req = http.get(
-      { host: '127.0.0.1', port, path: pathname, timeout: 8000, agent: false },
-      (res) => {
-        const chunks = [];
-        res.on('data', (chunk) => chunks.push(chunk));
-        res.on('end', () => {
-          try {
-            resolve(res.statusCode === 200 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null);
-          } catch {
-            resolve(null);
-          }
-        });
-        res.on('error', () => resolve(null));
-      }
-    );
-    req.on('timeout', () => req.destroy());
-    req.on('error', () => resolve(null));
-  });
+/** Does this command run outside the desktop session of the user (over SSH, as a service)? Windows only. */
+async function outsideDesktop() {
+  if (process.platform !== 'win32') return false;
+  const { tasklist } = await import('../src/winshell.mjs');
+  return (await tasklist())?.find((p) => p.pid === process.pid)?.session === 0;
+}
+
+/**
+ * Who answers on the port of the daemon: { answer, foreign }. `foreign`: it is the agy-plus of
+ * another user of this machine, which is of no use to us.
+ */
+async function askDaemon(port) {
+  const { ping } = await import('../src/daemon.mjs');
+  const { isOurListener } = await import('../src/peer.mjs');
+  const answer = await ping(port);
+  return { answer, foreign: answer !== null && (await isOurListener(port)) === false };
+}
+
+/**
+ * Stop the login item, or end with the reason. A stop that failed half way (an error was
+ * reported, but the item is gone) counts as done: the caller then goes on and leaves no
+ * variable behind.
+ */
+async function stopLoginItem(loginItem, what) {
+  const stopped = await loginItem.unload();
+  if (!stopped.ok && (await loginItem.isLoaded())) fail(`could not stop ${what}: ${stopped.stderr}`);
+  return stopped;
 }
 
 async function cmdDaemon() {
   let daemon;
-  let config;
+  let log = console.error;
+  // A daemon that cannot start leaves no variable behind that points at it (on Windows the
+  // variables of the last run are still set). The service manager starts it again after a
+  // failure: it waits first, so that a cause that stays does not turn into a tight loop.
+  const giveUp = async (err) => {
+    emergencyClear();
+    log(`could not start: ${err?.code ? err.message : err?.stack || err}`);
+    await sleep(30_000);
+    process.exit(1);
+  };
   try {
     daemon = await import('../src/daemon.mjs');
-    config = await import('../src/config.mjs');
+    const config = await import('../src/config.mjs');
+    config.ensureDataDir();
+    log = makeLogger(config.files.log());
   } catch (err) {
-    emergencyClear();
-    console.error(err);
-    process.exit(1);
+    await giveUp(err);
   }
-  config.ensureDataDir();
-  const log = makeLogger(config.files.log());
   process.on('uncaughtException', (err) => log(`uncaught exception: ${err?.stack || err}`));
   process.on('unhandledRejection', (err) => log(`unhandled rejection: ${err?.stack || err}`));
 
@@ -156,11 +188,7 @@ async function cmdDaemon() {
       },
     });
   } catch (err) {
-    log(`could not start: ${err?.message || err}`);
-    // The service manager starts us again after a failure. Wait first, so that a port that
-    // stays taken does not turn into a tight loop.
-    if (err?.code === 'PORT_IN_USE') await sleep(30_000);
-    process.exit(1);
+    await giveUp(err);
   }
   if (handle.status === 'already-running') {
     log('another agy-plus daemon is already running; this one exits');
@@ -184,21 +212,36 @@ async function cmdInstall() {
   requireSupported();
   const loginItem = await import('../src/loginitem.mjs');
   const { loadConfig } = await import('../src/config.mjs');
-  const { ping } = await import('../src/daemon.mjs');
   const client = await import('../src/client.mjs');
+  const env = await import('../src/env.mjs');
   const config = loadConfig();
 
-  const before = await loginItem.unload();
-  if (!before.ok) fail(`could not stop the old login item: ${before.stderr}`);
-  const loaded = await loginItem.load();
-  if (!loaded.ok) fail(`could not register the login item (${loaded.plist}): ${loaded.stderr}`);
+  await stopLoginItem(loginItem, 'the old login item');
+  // From here on the old daemon is gone. On Windows its variables are still set (they are
+  // kept in the registry), so when no new daemon comes up they are cleared: Antigravity then
+  // connects directly instead of pointing at ports that nobody listens on.
+  const giveUp = async (message) => {
+    await env.clearEnv(env.sessionEnvRunner(), env.allOurEnv(config.ports)).catch(() => {});
+    fail(message);
+  };
+  let loaded;
+  try {
+    loaded = await loginItem.load();
+  } catch (err) {
+    await giveUp(`could not install the program: ${err?.message || err}`);
+  }
+  if (!loaded.ok) await giveUp(`could not register the login item (${loaded.plist}): ${loaded.stderr}`);
 
   let answer = null;
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline && !(answer = await ping(config.ports.devui))) await sleep(300);
-  if (!answer) {
-    fail(`the daemon did not start. See the log: ${path.join(path.dirname(loaded.root), 'daemon.log')}`);
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    const asked = await askDaemon(config.ports.devui);
+    if (asked.answer && !asked.foreign) answer = asked.answer;
+    if (answer) break;
+    await sleep(300);
   }
+  // The login item stays: it keeps trying, and a daemon that comes up later sets the variables itself.
+  if (!answer) await giveUp(`the daemon did not start. See the log: ${path.join(path.dirname(loaded.root), 'daemon.log')}`);
   console.log(`agy-plus is running (pid ${answer.pid}) and starts at every login.`);
   console.log(`Program copied to: ${loaded.root}`);
   // The settings page is a part of the Antigravity window, and the window is loaded when the app starts.
@@ -209,40 +252,54 @@ async function cmdInstall() {
 async function cmdUninstall(args) {
   requireSupported();
   const loginItem = await import('../src/loginitem.mjs');
-  const { loadConfig, files } = await import('../src/config.mjs');
+  const { loadConfig, files, dataDir } = await import('../src/config.mjs');
   const env = await import('../src/env.mjs');
   const client = await import('../src/client.mjs');
   const { computePending } = await import('../src/daemon.mjs');
   const { createSkillManager } = await import('../src/skills.mjs');
-  // Every module is imported before removeFiles: run from the installed copy, the files are gone
-  // after it, and Node looks for the file again even for a module it has already loaded.
-  const { tasklist } = await import('../src/winshell.mjs');
+  // Every module is imported before removeFiles, and so is everything asked of one that is
+  // imported on demand: run from the installed copy, the files are gone after it, and Node
+  // looks for the file again even for a module it has already loaded.
+  const outside = await outsideDesktop();
   const config = loadConfig();
   const desired = env.allOurEnv(config.ports);
+  // What the client carries is looked at before anything is changed: where its own environment
+  // cannot be read (Windows), the variables as they are set now stand in for it.
+  const state = await client.clientState(config.appPath);
 
-  const stopped = await loginItem.unload();
-  if (!stopped.ok) fail(`could not stop the login item: ${stopped.stderr}`);
+  const stopped = await stopLoginItem(loginItem, 'the login item');
   // On macOS the daemon clears its variables when it stops; on Windows it gets no chance to.
   // Do it here in both cases, also for a daemon that was not running.
   const cleared = await env.clearEnv(env.sessionEnvRunner(), desired);
   const restored = createSkillManager({ backupDir: files.skillsBackup() }).restoreAll();
-  loginItem.removeFiles({ purge: args.includes('--purge') });
+  // A skill folder that could not be put back is in the data directory, which then stays.
+  const purge = args.includes('--purge') && restored.left.length === 0;
+  // Files that cannot be removed (Windows keeps a program that still runs) are named, and the
+  // rest goes on: the client below may need its restart.
+  let leftover = null;
+  try {
+    loginItem.removeFiles({ purge });
+  } catch (err) {
+    leftover = err?.message || String(err);
+  }
   console.log(stopped.wasLoaded ? 'Stopped agy-plus and removed the login item.' : 'The login item was not loaded; files removed.');
+  if (leftover) console.log(`Warning: some files could not be removed (${leftover}). Delete the folder by hand: ${dataDir()}`);
   if (restored.restored.length > 0) console.log(`Restored builtin skills: ${restored.restored.join(', ')}`);
+  if (restored.left.length > 0) {
+    console.log(`Warning: these builtin skills could not be put back: ${restored.left.join(', ')}.`);
+    console.log(`They are kept in ${files.skillsBackup()}${args.includes('--purge') ? ', so the data directory was not deleted' : ''}.`);
+    console.log(`Quit Antigravity and move them into ${restored.skillsDir}`);
+  }
   for (const [name, result] of Object.entries(cleared)) {
     if (result === 'foreign') console.log(`Note: ${name} is set by another program and was left as it is.`);
     if (result === 'error') console.log(`Warning: could not clear ${name}. Run: ${unsetHint(name)}`);
   }
-  if (process.platform === 'win32' && Object.values(cleared).includes('cleared')) {
-    // The news of the change reaches only the desktop session it is sent from.
-    const own = (await tasklist())?.find((p) => p.pid === process.pid);
-    if (own && own.session === 0) {
-      console.log('Note: this ran outside your desktop session (over SSH, for example). Explorer keeps passing the');
-      console.log('old values to the programs it starts until you sign out and in again.');
-    }
+  // The news of the change reaches only the desktop session it is sent from.
+  if (outside && Object.values(cleared).includes('cleared')) {
+    console.log('Note: this ran outside your desktop session (over SSH, for example). Explorer keeps passing the');
+    console.log('old values to the programs it starts until you sign out and in again.');
   }
 
-  const state = await client.clientState(config.appPath);
   const { carries, routed } = computePending({
     enabled: false,
     client: state,
@@ -268,19 +325,19 @@ async function cmdUninstall(args) {
 
 async function cmdStatus() {
   const { loadConfig, dataDir } = await import('../src/config.mjs');
-  const { ping, VERSION } = await import('../src/daemon.mjs');
+  const { getJson, VERSION } = await import('../src/daemon.mjs');
   const { API_PREFIX } = await import('../src/api.mjs');
   const config = loadConfig();
   console.log(`agy-plus ${VERSION}`);
   console.log(`data directory: ${dataDir()}`);
-  if (process.platform === 'darwin' || process.platform === 'win32') {
+  if (SUPPORTED) {
     const loginItem = await import('../src/loginitem.mjs');
     console.log(`login item:     ${(await loginItem.isLoaded()) ? 'loaded' : 'not loaded'}`);
   }
-  const answer = await ping(config.ports.devui);
-  if (!answer) {
-    console.log('daemon:         not running');
-    if (process.platform === 'darwin' || process.platform === 'win32') {
+  const { answer, foreign } = await askDaemon(config.ports.devui);
+  if (!answer || foreign) {
+    console.log(`daemon:         not running${foreign ? ` (port ${config.ports.devui} is served by the agy-plus of another user)` : ''}`);
+    if (SUPPORTED) {
       const env = await import('../src/env.mjs');
       const values = await env.readEnv(env.sessionEnvRunner(), env.allOurEnv(config.ports));
       for (const [name, { value, ours }] of Object.entries(values)) {
@@ -290,14 +347,10 @@ async function cmdStatus() {
     return;
   }
   console.log(`daemon:         running (pid ${answer.pid})`);
-  const state = await apiGet(config.ports.devui, `${API_PREFIX}state.json`);
+  const state = await getJson(config.ports.devui, `${API_PREFIX}state.json`);
   if (!state) {
     console.log('could not read the state from the daemon');
-    if (process.platform === 'win32') {
-      const { tasklist } = await import('../src/winshell.mjs');
-      const own = (await tasklist())?.find((p) => p.pid === process.pid);
-      if (own && own.session === 0) console.log('(it answers only programs in your desktop session; this one runs over SSH or as a service)');
-    }
+    if (await outsideDesktop()) console.log('(it answers only programs in your desktop session; this one runs over SSH or as a service)');
     return;
   }
   const client = !state.app.installed

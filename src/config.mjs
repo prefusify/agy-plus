@@ -9,6 +9,7 @@ import path from 'node:path';
 import { isValidFlagName, isValidFlagValue, normalizeTemplateTarget } from './patch.mjs';
 import { isValidSkillName } from './skills.mjs';
 import { defaultAppPath, isValidAppPath, localAppData } from './platform.mjs';
+import { writeFileAtomic } from './run.mjs';
 
 export const DEFAULT_CONFIG = Object.freeze({
   enabled: true,
@@ -118,25 +119,52 @@ export function normalizeConfig(raw) {
   };
 }
 
-export function loadConfig() {
+/**
+ * A JSON file as text editors on Windows may have saved it: with a byte-order mark, or in
+ * UTF-16 (what `>` writes in Windows PowerShell).
+ */
+function readJsonFile(file) {
+  const raw = fs.readFileSync(file);
+  const text = raw[0] === 0xff && raw[1] === 0xfe ? raw.toString('utf16le') : raw.toString('utf8');
+  return JSON.parse(text.replace(/^\uFEFF/, ''));
+}
+
+/**
+ * config.json as it is now: { config, status }. `status` is 'ok', 'missing', or 'invalid'
+ * when the file is there but does not hold a JSON object. `config` is then the default one,
+ * with the ports the daemon last ran on (it notes them in state.json): a slip in the file
+ * must not send the daemon, or a command that looks for it, to other ports.
+ */
+export function readConfig() {
   let raw = null;
+  let status = 'ok';
   try {
-    raw = JSON.parse(fs.readFileSync(files.config(), 'utf8'));
-  } catch {
-    // missing or unreadable file: start from defaults
+    raw = readJsonFile(files.config());
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) status = 'invalid';
+  } catch (err) {
+    status = err?.code === 'ENOENT' ? 'missing' : 'invalid';
   }
-  return normalizeConfig(raw);
+  if (status === 'invalid') raw = { ports: loadState().ports };
+  return { config: normalizeConfig(status === 'missing' ? null : raw), status };
 }
 
-function writeFileAtomic(file, text, mode = 0o600) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, text, { mode });
-  fs.renameSync(tmp, file);
-}
+export const loadConfig = () => readConfig().config;
 
+/**
+ * Write config.json. A file that could not be read (a slip while editing it by hand) is kept
+ * as config.json.invalid first, so that what was in it is not lost.
+ */
 export function saveConfig(config) {
   ensureDataDir();
-  writeFileAtomic(files.config(), `${JSON.stringify(normalizeConfig(config), null, 2)}\n`);
+  const file = files.config();
+  if (readConfig().status === 'invalid') {
+    try {
+      fs.copyFileSync(file, `${file}.invalid`);
+    } catch {
+      // best effort
+    }
+  }
+  writeFileAtomic(file, `${JSON.stringify(normalizeConfig(config), null, 2)}\n`);
 }
 
 export function configMtime() {

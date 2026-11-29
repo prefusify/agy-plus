@@ -147,8 +147,21 @@ export function createForwarder({
   const target = new URL(upstream);
   const secure = target.protocol === 'https:';
   const transport = secure ? https : http;
-  const pool = new transport.Agent({ keepAlive: true });
+  // An idle connection is closed after 90 seconds, as the Go client does with its own: one
+  // that has been idle for long may have been dropped on the way (sleep, a proxy that changed
+  // its route) without a word, and a request sent into it would wait for nothing.
+  const pool = new transport.Agent({ keepAlive: true, timeout: 90_000 });
   const port = Number(target.port) || (secure ? 443 : 80);
+
+  /** What onRequest is told about a request, apart from its outcome. */
+  const describe = (req, pathname, kind) => ({
+    upstream: name,
+    method: req.method,
+    path: pathname,
+    client: clientOf(req.headers),
+    agent: String(req.headers['user-agent'] || '').slice(0, MAX_AGENT_CHARS),
+    kind,
+  });
 
   function handle(req, res) {
     const pathname = (req.url || '/').split('?')[0];
@@ -161,10 +174,9 @@ export function createForwarder({
 
     const started = Date.now();
     const kind = kindOf(pathname);
-    const client = clientOf(req.headers);
+    const about = describe(req, pathname, kind);
     // Only the desktop app is changed. Any other sender is streamed through untouched.
-    const ours = client === 'desktop';
-    const agent = String(req.headers['user-agent'] || '').slice(0, MAX_AGENT_CHARS);
+    const ours = about.client === 'desktop';
     const headers = withoutHopByHop(req.headers);
     headers.host = target.host;
 
@@ -226,18 +238,7 @@ export function createForwarder({
     const done = (status, extra = {}) => {
       if (settled) return;
       settled = true;
-      onRequest({
-        upstream: name,
-        method: req.method,
-        path: pathname,
-        status,
-        ms: Date.now() - started,
-        client,
-        agent,
-        kind,
-        title,
-        ...extra,
-      });
+      onRequest({ ...about, status, ms: Date.now() - started, title, ...extra });
     };
 
     const fail = (err) => {
@@ -405,27 +406,21 @@ export function createForwarder({
   // A connection upgrade (WebSocket) is tunnelled as it is: the request head goes upstream
   // with only Host changed, and after that bytes are copied in both directions.
   function handleUpgrade(req, socket, head) {
-    const pathname = (req.url || '/').split('?')[0];
+    const about = describe(req, (req.url || '/').split('?')[0], null);
     const started = Date.now();
     let reported = false;
     const report = (status, extra = {}) => {
       if (reported) return;
       reported = true;
-      onRequest({
-        upstream: name,
-        method: req.method,
-        path: pathname,
-        status,
-        ms: Date.now() - started,
-        client: clientOf(req.headers),
-        agent: String(req.headers['user-agent'] || '').slice(0, MAX_AGENT_CHARS),
-        kind: null,
-        ...extra,
-      });
+      onRequest({ ...about, status, ms: Date.now() - started, ...extra });
     };
-    const headText = (res) => {
+    /** The head of an answer as text. `plain`: for a body that is passed on without its transfer coding. */
+    const headText = (res, plain) => {
       const lines = [`HTTP/1.1 ${res.statusCode} ${res.statusMessage || ''}`];
-      for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) lines.push(`${res.rawHeaders[i]}: ${res.rawHeaders[i + 1]}`);
+      for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
+        if (!plain || !HOP_BY_HOP.has(res.rawHeaders[i].toLowerCase())) lines.push(`${res.rawHeaders[i]}: ${res.rawHeaders[i + 1]}`);
+      }
+      if (plain) lines.push('Connection: close');
       return `${lines.join('\r\n')}\r\n\r\n`;
     };
     const upReq = transport.request({
@@ -455,11 +450,12 @@ export function createForwarder({
       }
       report(upRes.statusCode);
     });
-    // The upstream answered without upgrading: pass its answer on and close.
+    // The upstream answered without upgrading: pass its answer on and close. The end of the
+    // connection is the end of the body.
     upReq.on('response', (upRes) => {
-      socket.write(headText(upRes));
+      socket.write(headText(upRes, true));
       upRes.pipe(socket);
-      upRes.on('end', () => socket.end());
+      upRes.on('error', () => socket.destroy());
       report(upRes.statusCode || 502);
     });
     upReq.on('error', (err) => {
@@ -468,15 +464,29 @@ export function createForwarder({
       report(502, { error: `${err?.code || ''} ${err?.message || err}`.trim() });
     });
     socket.on('error', () => upReq.destroy());
+    // The client went away while the upstream had not answered yet.
+    socket.on('close', () => upReq.destroy());
     upReq.end();
   }
 
-  const server = http.createServer(handle);
+  // A mistake while a request is taken in must not leave its sender waiting for ever.
+  const server = http.createServer((req, res) => {
+    try {
+      handle(req, res);
+    } catch (err) {
+      if (res.headersSent) res.destroy();
+      else res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' }).end('agy-plus: the request could not be forwarded\n');
+      onRequest({ ...describe(req, (req.url || '/').split('?')[0], null), status: 502, ms: 0, error: String(err?.message || err) });
+    }
+  });
   server.on('upgrade', handleUpgrade);
   // Longer than the 90 s the Go client keeps idle connections, so that we are not the side
   // that closes a connection the client is about to reuse.
   server.keepAliveTimeout = 120_000;
   server.headersTimeout = 125_000;
+  // Node gives a request five minutes to arrive in full. A large upload over a slow line takes
+  // longer, and the servers behind us set no such limit.
+  server.requestTimeout = 0;
   server.on('clientError', (_err, socket) => socket.destroy());
   server.on('close', () => pool.destroy());
   return server;

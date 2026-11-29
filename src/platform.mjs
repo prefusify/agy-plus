@@ -8,10 +8,6 @@
 import os from 'node:os';
 import path from 'node:path';
 
-export const SUPPORTED_PLATFORMS = Object.freeze(['darwin', 'win32']);
-
-export const isSupported = (platform = process.platform) => SUPPORTED_PLATFORMS.includes(platform);
-
 /** %LOCALAPPDATA%, also when the variable is missing. */
 export function localAppData(env = process.env) {
   return env.LOCALAPPDATA || path.win32.join(os.homedir(), 'AppData', 'Local');

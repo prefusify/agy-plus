@@ -232,29 +232,50 @@ node_of_login_item() {
   if [ -n "$node" ] && node_ok "$node"; then printf '%s\n' "$node"; fi
 }
 
-# Used only when the program itself can no longer run: stop the login item, remove the
-# files, and clear the variables that still point at the default ports.
+# port_of <name> <default>: the port in config.json (plutil reads JSON too), else the default.
+port_of() {
+  local value
+  value="$(/usr/bin/plutil -extract "ports.$1" raw -o - "$DATA_DIR/config.json" 2>/dev/null || true)"
+  case "$value" in '' | *[!0-9]*) value="$2" ;; esac
+  printf '%s\n' "$value"
+}
+
+# Used only when the program itself can no longer run: stop the login item, clear the
+# variables that still point at our ports, put the builtin skills back, and remove the files.
 remove_by_hand() {
   launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
   local pair name value
-  for pair in "CLOUD_CODE_URL=http://127.0.0.1:47931" "AICODE_ENDPOINT_URL=http://127.0.0.1:47932" "AGY_DEV_UI_URL=http://127.0.0.1:47933"; do
+  for pair in "CLOUD_CODE_URL=$(port_of cloudcode 47931)" "AICODE_ENDPOINT_URL=$(port_of aicode 47932)" "AGY_DEV_UI_URL=$(port_of devui 47933)"; do
     name="${pair%%=*}"
-    value="${pair#*=}"
+    value="http://127.0.0.1:${pair#*=}"
     if [ "$(launchctl getenv "$name" 2>/dev/null || true)" = "$value" ]; then launchctl unsetenv "$name" || true; fi
   done
   rm -f "$PLIST"
-  local builtin_dir="${AGY_BUILTIN_DIR:-$HOME/.gemini/antigravity/builtin}"
-  if [ -d "$DATA_DIR/skills-backup" ] && [ -d "$builtin_dir" ]; then
-    mkdir -p "$builtin_dir/skills"
-    local sk
-    for sk in "$DATA_DIR/skills-backup"/*; do
+  # A skill folder is moved back, never copied and deleted: one that cannot be moved stays in
+  # the backup, and the data folder then stays too.
+  local builtin_dir="${AGY_BUILTIN_DIR:-$HOME/.gemini/antigravity/builtin}" backup="$DATA_DIR/skills-backup" left=0
+  if [ -d "$backup" ] && [ -d "$builtin_dir" ]; then
+    mkdir -p "$builtin_dir/skills" || true
+    local sk target
+    for sk in "$backup"/*; do
       [ -d "$sk" ] || continue
-      [ -d "$builtin_dir/skills/$(basename "$sk")" ] || cp -a "$sk" "$builtin_dir/skills/$(basename "$sk")" 2>/dev/null || true
+      target="$builtin_dir/skills/$(basename "$sk")"
+      # The app has unpacked the folder again: the backup is not needed.
+      if [ -d "$target" ]; then rm -rf "$sk"; else mv "$sk" "$target" 2>/dev/null || left=1; fi
     done
-    rm -rf "$DATA_DIR/skills-backup"
+    if [ "$left" = 1 ]; then
+      say "有内置技能没能放回，仍保留在：$backup" "Some builtin skills could not be put back. They are kept in: $backup"
+      say "请退出 Antigravity，再把里面的文件夹移到：$builtin_dir/skills" "Quit Antigravity and move the folders in it into: $builtin_dir/skills"
+    else
+      rm -rf "$backup"
+    fi
   fi
-  rm -rf "$DATA_DIR/app"
-  if [ "$1" = "purge" ]; then rm -rf "$DATA_DIR"; fi
+  rm -rf "$DATA_DIR/app" "$DATA_DIR/app.new" "$DATA_DIR/app.old"
+  if [ "$1" = "purge" ] && [ "$left" = 0 ]; then rm -rf "$DATA_DIR"; fi
+  if pgrep -f '/Applications/Antigravity.app/Contents/MacOS/' >/dev/null 2>&1; then
+    say "Antigravity 还在运行。请退出并重新打开它，否则它连不上服务器。" \
+      "Antigravity is still running. Quit and reopen it, or it cannot reach its servers."
+  fi
 }
 
 cmd_uninstall() {
@@ -275,10 +296,6 @@ cmd_uninstall() {
     "$node" "$APP_SCRIPT" "${args[@]}" || remove_by_hand "$purge"
   else
     remove_by_hand "$purge"
-    if pgrep -f '/Applications/Antigravity.app/Contents/MacOS/' >/dev/null 2>&1; then
-      say "Antigravity 还在运行。请退出并重新打开它，否则它连不上服务器。" \
-        "Antigravity is still running. Quit and reopen it, or it cannot reach its servers."
-    fi
   fi
   rm -rf "$RUNTIME_DIR" "$RUNTIME_DIR.new"
 

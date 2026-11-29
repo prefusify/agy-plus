@@ -14,11 +14,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ENV_NAMES, windowsRunner } from './env.mjs';
 import { languageServerCandidates, mainExecutable } from './platform.mjs';
-import { powershell, psQuote, run, system32, tasklist } from './winshell.mjs';
+import { run, sleep } from './run.mjs';
+import { EXPLORER, powershell, psQuote, system32, tasklist } from './winshell.mjs';
 
 const MAIN_IMAGE = 'antigravity.exe';
 const LS_IMAGE = 'language_server.exe';
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const lower = (text) => String(text || '').toLowerCase();
 
 /**
@@ -67,10 +67,14 @@ $list = @($all | Where-Object { $_.Name -eq 'Antigravity.exe' -or $_.Name -eq 'l
   $started = $null
   if ($_.CreationDate) { $started = [long]([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }
   $nested = $false
-  $up = $byId[[int]$_.ParentProcessId]
-  for ($i = 0; $i -lt 6 -and $up; $i++) {
+  # Windows gives the number of a process that ended to a new one. A "parent" that was started
+  # after its child is such a new process, and no ancestor.
+  $child = $_
+  $up = $byId[[int]$child.ParentProcessId]
+  for ($i = 0; $i -lt 6 -and $up -and $up.CreationDate -le $child.CreationDate; $i++) {
     if ($up.Name -eq 'language_server.exe' -or $up.Name -eq 'Antigravity.exe') { $nested = $true; break }
-    $up = $byId[[int]$up.ParentProcessId]
+    $child = $up
+    $up = $byId[[int]$child.ParentProcessId]
   }
   [pscustomobject]@{ pid = [int]$_.ProcessId; name = $_.Name; path = $_.ExecutablePath; command = $_.CommandLine; started = $started; nested = $nested }
 })
@@ -114,9 +118,14 @@ async function processes() {
     details = { key, list: [] };
     return [];
   }
-  const result = await powershell(DETAILS_SCRIPT);
-  const list = result.ok ? parseDetails(result.stdout) : null;
-  if (list === null) return [];
+  const ask = async () => {
+    const result = await powershell(DETAILS_SCRIPT);
+    return result.ok ? parseDetails(result.stdout) : null;
+  };
+  const list = (await ask()) ?? (await ask());
+  // Without an answer, what was known of the processes that are still there is better than
+  // "nothing runs": that would start a second client, or leave one alone that needs a restart.
+  if (list === null) return details.list.filter((p) => ours.some((o) => o.pid === p.pid));
   details = { key, list };
   return list;
 }
@@ -184,24 +193,26 @@ ConvertTo-Json -InputObject $out -Compress
 `;
 }
 
-let envCache = { key: null, env: {} };
+let envCache = { key: null, env: null, at: 0 };
 
-/** Our variables in the environment of a process: { NAME: value }. Null when they could not be read. */
+/**
+ * Our variables in the environment of a process: { NAME: value }. Null when they could not be
+ * read; that is tried again a minute later, not at every look (the routine is compiled each
+ * time, and a security program that blocks it will block it again).
+ */
 async function processEnv(pid, started) {
   const key = `${pid}:${started}`;
-  if (envCache.key === key) return envCache.env;
+  if (envCache.key === key && (envCache.env || Date.now() - envCache.at < 60_000)) return envCache.env;
   const names = Object.values(ENV_NAMES);
   const result = await powershell(readEnvScript(pid, names));
-  if (!result.ok) return null;
-  let parsed;
+  let env = null;
   try {
-    parsed = JSON.parse(result.stdout.trim() || '{}');
+    const parsed = result.ok ? JSON.parse(result.stdout.trim() || '{}') : null;
+    if (parsed) env = Object.fromEntries(names.map((name) => [name, typeof parsed[name] === 'string' ? parsed[name] : '']));
   } catch {
-    return null;
+    // not read
   }
-  const env = {};
-  for (const name of names) env[name] = typeof parsed?.[name] === 'string' ? parsed[name] : '';
-  envCache = { key, env };
+  envCache = { key, env, at: Date.now() };
   return env;
 }
 
@@ -253,15 +264,57 @@ export function launchEnv(base, current) {
   return env;
 }
 
+/** Has this process raised (administrator) rights? Null when that cannot be found out. */
+async function elevated() {
+  const { ok, stdout } = await run(system32('whoami.exe'), ['/groups', '/fo', 'csv', '/nh']);
+  // The integrity level of the process: high (S-1-16-12288) or system (S-1-16-16384).
+  return ok ? /S-1-16-(?:12288|16384)\b/.test(stdout) : null;
+}
+
+function startDirectly(appPath, env) {
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(mainExecutable(appPath, 'win32'), [], { cwd: appPath, env, detached: true, stdio: 'ignore' });
+      child.once('error', () => resolve(false));
+      child.once('spawn', () => {
+        child.unref();
+        resolve(true);
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/**
+ * Start the app. Explorer is asked to do it, as a click in the Start menu would: the app then
+ * gets the environment of the desktop as it is now (ours is the one of the last login) and
+ * normal rights, also when this command has raised ones. When Explorer does not start it, we
+ * do, with our variables as they are set now - but never with raised rights: the app and
+ * every command its agents run would have them too.
+ * `io` holds the steps; the tests replace them. Exported for the tests.
+ */
+export async function openClient(appPath, io) {
+  await io.viaExplorer(mainExecutable(appPath, 'win32'));
+  if (await io.appeared(15000)) return { ok: true, how: 'explorer' };
+  if ((await io.elevated()) !== false) return { ok: false, error: 'could not start the app; open it yourself' };
+  if (!(await io.directly())) return { ok: false, error: 'could not start the app' };
+  return { ok: true, how: 'direct' };
+}
+
 /** Quit the app (if it runs), wait for it to exit, start it again. */
 export async function restartClient(appPath, { runner = windowsRunner() } = {}) {
   const info = await appInfo(appPath);
   if (!info.installed) return { ok: false, error: 'app not found' };
+  // The windows of the desktop cannot be reached from outside it, to close them or to open one.
+  if ((await tasklist())?.find((p) => p.pid === process.pid)?.session === 0) {
+    return { ok: false, error: 'this runs outside the desktop session (over SSH, for example); quit and reopen the app yourself' };
+  }
   const mainPids = async () => pickProcesses(await processes(), appPath).mains.map((p) => p.pid);
-  const waitForExit = async (ms) => {
+  const waitFor = async (wanted, ms) => {
     const deadline = Date.now() + ms;
-    while (Date.now() < deadline && (await mainPids()).length > 0) await sleep(500);
-    return (await mainPids()).length === 0;
+    while (Date.now() < deadline && (await mainPids()).length > 0 !== wanted) await sleep(500);
+    return (await mainPids()).length > 0 === wanted;
   };
 
   let method = 'not-running';
@@ -272,27 +325,16 @@ export async function restartClient(appPath, { runner = windowsRunner() } = {}) 
     // the macOS version does not kill it either.
     method = 'close';
     for (const pid of running) await run(system32('taskkill.exe'), ['/PID', String(pid)]);
-    if (!(await waitForExit(20000))) return { ok: false, error: 'the app did not quit' };
+    if (!(await waitFor(false, 20000))) return { ok: false, error: 'the app did not quit' };
     await sleep(800);
   }
 
-  const current = await userEnv(runner);
-  const started = await new Promise((resolve) => {
-    try {
-      const child = spawn(mainExecutable(appPath, 'win32'), [], {
-        cwd: appPath,
-        env: launchEnv(process.env, current),
-        detached: true,
-        stdio: 'ignore',
-      });
-      child.once('error', () => resolve(false));
-      child.once('spawn', () => {
-        child.unref();
-        resolve(true);
-      });
-    } catch {
-      resolve(false);
-    }
+  const opened = await openClient(appPath, {
+    // explorer.exe ends at once, with a status that says nothing; whether the app came up is looked at instead.
+    viaExplorer: (exe) => run(EXPLORER(), [exe]),
+    appeared: (ms) => waitFor(true, ms),
+    elevated,
+    directly: async () => startDirectly(appPath, launchEnv(process.env, await userEnv(runner))),
   });
-  return started ? { ok: true, method } : { ok: false, error: 'could not start the app' };
+  return opened.ok ? { ok: true, method: `${method}, started by ${opened.how}` } : opened;
 }

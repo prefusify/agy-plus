@@ -51,3 +51,22 @@ test('a program that changed after the archive was found is not read with the ol
   fs.writeFileSync(file, Buffer.concat([junk(300, 8), page]));
   assert.throws(() => readBundleFile(bundle, 'main.js'), /changed/);
 });
+
+test('the page archive is found wherever it lies: before another archive, and across the parts the program is read in', (t) => {
+  const page = makeZip([
+    { name: 'index.html', data: Buffer.from('page') },
+    { name: 'main.js', data: Buffer.from('script') },
+  ]);
+  const other = makeZip([{ name: 'UTC', data: Buffer.from('TZif'), store: true }]);
+  const first = findUiBundle(fakeProgram(t, [junk(900, 9), page, junk(500, 10), other, junk(300, 11)]));
+  assert.equal(readBundleFile(first, 'main.js').toString('utf8'), 'script');
+
+  // The program is read in parts of 16 MB. The end record of the archive (its last 22 bytes)
+  // is put across the border of two parts, at every position.
+  const part = 16 * 1024 * 1024;
+  for (const over of [1, 2, 3, 4, 21]) {
+    const file = fakeProgram(t, [Buffer.alloc(part - page.length + over), page, junk(5000, 12)]);
+    const bundle = findUiBundle(file);
+    assert.equal(readBundleFile(bundle, 'index.html').toString('utf8'), 'page', `${over} bytes over the border`);
+  }
+});

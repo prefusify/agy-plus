@@ -36,12 +36,10 @@
 // to us, or still holds the dead connection. Both are noticed: a request is answered only
 // while the connection it came through is still open after the listing.
 
-import { execFile } from 'node:child_process';
-import { run as runWindows, system32, tasklist } from './winshell.mjs';
+import { run, sleep } from './run.mjs';
+import { system32, tasklist } from './winshell.mjs';
 
 const LSOF = '/usr/sbin/lsof';
-
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** "[::ffff:127.0.0.1]:80" is the same end as "127.0.0.1:80". */
 function plain(end) {
@@ -143,25 +141,33 @@ export function sameSession(sockets, processes, ownPid = process.pid) {
   return sockets.filter((socket) => sessionOf.get(socket.pid) === own);
 }
 
+/** The sockets of the processes of our desktop session, or null when they cannot be listed. */
 async function listSocketsWindows({ timeoutMs }) {
   const [net, processes] = await Promise.all([
-    runWindows(system32('NETSTAT.EXE'), ['-ano'], { timeout: timeoutMs }),
+    run(system32('NETSTAT.EXE'), ['-ano'], { timeout: timeoutMs }),
     tasklist({ timeout: timeoutMs }),
   ]);
-  if (!net.ok || processes === null) return [];
-  return sameSession(parseNetstat(net.stdout), processes);
+  return net.ok && processes !== null ? sameSession(parseNetstat(net.stdout), processes) : null;
 }
 
-function listSockets({ lsof, uid, timeoutMs }) {
-  return new Promise((resolve) => {
-    const args = ['-nP', '-a', '-u', String(uid), '-iTCP', '-Fpn'];
-    execFile(lsof, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
-      // lsof ends with a status of its own when it lists nothing or cannot read one process.
-      // A listing that was cut short is worse than none: a connection may be missing from it.
-      const cut = err && (err.killed || err.signal || typeof err.code !== 'number');
-      resolve(cut ? [] : parseSockets(stdout || ''));
-    });
-  });
+/** The sockets of the processes of our user, or null when they cannot be listed. */
+async function listSockets({ lsof, uid, timeoutMs }) {
+  const result = await run(lsof, ['-nP', '-a', '-u', String(uid), '-iTCP', '-Fpn'], { timeout: timeoutMs });
+  // lsof ends with a status of its own when it lists nothing or cannot read one process.
+  // A listing that was cut short is worse than none: a connection may be missing from it.
+  return result.code === null ? null : parseSockets(result.stdout);
+}
+
+/**
+ * Is the program that waits for connections on our local `port` one of ours (see the top of
+ * this file)? Null when that cannot be found out; from session 0 on Windows it never can.
+ * The daemon asks this when its port is taken by something that says it is agy-plus: the
+ * agy-plus of another user of this machine is of no use to us, and anybody can say the words.
+ */
+export async function isOurListener(port, { platform = process.platform, timeoutMs = 5000 } = {}) {
+  if (platform === 'win32' && !((await tasklist({ timeout: timeoutMs })) || []).find((p) => p.pid === process.pid)?.session) return null;
+  const sockets = await (platform === 'win32' ? listSocketsWindows({ timeoutMs }) : listSockets({ lsof: LSOF, uid: process.getuid(), timeoutMs }));
+  return sockets && sockets.some((socket) => socket.remote === null && portOf(socket.local) === String(port));
 }
 
 /**
@@ -198,7 +204,7 @@ export function createPeerCheck({
     if (!running) {
       running = Promise.resolve()
         .then(() => list({ lsof, uid, timeoutMs }))
-        .catch(() => [])
+        .then((sockets) => sockets || [], () => [])
         .finally(() => {
           running = null;
         });
@@ -222,13 +228,13 @@ export function createPeerCheck({
     if (socket.remoteAddress !== '127.0.0.1' || !socket.remotePort || !socket.localPort) return false;
     let verdict = judge(await listing(), socket.localPort, socket.remotePort);
     for (let left = retries; verdict === 'unknown-sender' && left > 0; left -= 1) {
-      await wait(retryMs);
+      await sleep(retryMs);
       if (!open(socket)) return false;
       verdict = judge(await listing(), socket.localPort, socket.remotePort);
     }
     if (verdict === 'own') return open(socket);
     if (verdict !== 'relayed') return false;
-    await wait(settleMs);
+    await sleep(settleMs);
     return open(socket);
   };
 }

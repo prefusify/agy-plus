@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { parsePsLine, envFromPs } from '../src/client.mjs';
-import { DEFAULT_CONFIG, FEATURE_NAMES, dataDir, files, loadConfig, normalizeConfig, removeObsoleteFiles, saveConfig } from '../src/config.mjs';
+import path from 'node:path';
+import { DEFAULT_CONFIG, FEATURE_NAMES, dataDir, files, loadConfig, normalizeConfig, readConfig, removeObsoleteFiles, saveConfig } from '../src/config.mjs';
 import { allOurEnv, applyEnv, clearEnv, ourEnv, ourUiEnv, readEnv } from '../src/env.mjs';
-import { buildPlist } from '../src/launchd.mjs';
+import { buildPlist, copyProgram, installedRoot } from '../src/launchd.mjs';
 import { fakeRunner, tempHome } from './helpers.mjs';
 
 const NO_FEATURES = { costPrices: false, uiChinese: false, chineseTitles: false, guidelinesOverride: false, slashCommandsOverride: false };
@@ -81,6 +82,67 @@ test('a broken config file falls back to defaults', (t) => {
   assert.deepEqual(loadConfig(), { ...DEFAULT_CONFIG, flags: {} });
 });
 
+test('a config file that cannot be read is told apart from one that is missing', (t) => {
+  useTempHome(t);
+  assert.equal(readConfig().status, 'missing');
+  for (const text of ['{ not json', '[1, 2]', '"text"', 'null', '']) {
+    fs.writeFileSync(files.config(), text);
+    assert.equal(readConfig().status, 'invalid', text);
+    assert.deepEqual(readConfig().config, { ...DEFAULT_CONFIG, flags: {} });
+  }
+  fs.writeFileSync(files.config(), '{"flags":{"a":true}}');
+  assert.deepEqual([readConfig().status, readConfig().config.flags], ['ok', { a: true }]);
+});
+
+test('a config file that cannot be read keeps the ports the daemon last ran on', (t) => {
+  useTempHome(t);
+  fs.writeFileSync(files.state(), JSON.stringify({ ports: { cloudcode: 50001, aicode: 50002, devui: 50003 } }));
+  fs.writeFileSync(files.config(), '{ "ports": { "cloudcode": 50001,, } }');
+  assert.deepEqual(readConfig().config, { ...DEFAULT_CONFIG, flags: {}, ports: { cloudcode: 50001, aicode: 50002, devui: 50003 } });
+  // A file that is missing is a new start, with the default ports.
+  fs.rmSync(files.config());
+  assert.deepEqual(readConfig().config.ports, DEFAULT_CONFIG.ports);
+});
+
+test('a config file saved by a Windows editor is read: with a byte-order mark, or in UTF-16', (t) => {
+  useTempHome(t);
+  const text = '{"flags":{"a":true},"enabled":false}';
+  for (const bytes of [Buffer.from(`\uFEFF${text}`, 'utf8'), Buffer.from(`\uFEFF${text}`, 'utf16le')]) {
+    fs.writeFileSync(files.config(), bytes);
+    const { config, status } = readConfig();
+    assert.deepEqual([status, config.flags, config.enabled], ['ok', { a: true }, false]);
+  }
+});
+
+test('saving over a config file that cannot be read keeps a copy of it', (t) => {
+  useTempHome(t);
+  const broken = '{"flags":{"a":true,}}';
+  fs.writeFileSync(files.config(), broken);
+  saveConfig({ ...loadConfig(), enabled: false });
+  assert.equal(fs.readFileSync(`${files.config()}.invalid`, 'utf8'), broken);
+  assert.equal(readConfig().status, 'ok');
+  // A file that is in order is replaced without a copy.
+  fs.rmSync(`${files.config()}.invalid`);
+  saveConfig({ ...loadConfig(), enabled: true });
+  assert.equal(fs.existsSync(`${files.config()}.invalid`), false);
+  assert.deepEqual(fs.readdirSync(dataDir()), ['config.json']);
+});
+
+test('the program is copied into the data directory, and a new copy replaces the old one whole', (t) => {
+  useTempHome(t);
+  const root = copyProgram();
+  assert.equal(root, installedRoot());
+  assert.ok(fs.existsSync(path.join(root, 'bin', 'agy-plus.mjs')));
+  assert.ok(fs.existsSync(path.join(root, 'src', 'daemon.mjs')));
+  // What an older version left behind is gone after the next copy, and nothing is left next to it.
+  fs.writeFileSync(path.join(root, 'src', 'gone-in-this-version.mjs'), '');
+  fs.mkdirSync(`${root}.new`);
+  copyProgram();
+  assert.equal(fs.existsSync(path.join(root, 'src', 'gone-in-this-version.mjs')), false);
+  assert.ok(fs.existsSync(path.join(root, 'package.json')));
+  assert.deepEqual(fs.readdirSync(dataDir()), ['app']);
+});
+
 const DESIRED = ourEnv({ cloudcode: 47931, aicode: 47932 });
 
 test('ourEnv names the two forwarder variables, ourUiEnv the one for the page files', () => {
@@ -124,6 +186,38 @@ test('applyEnv removes its own half when the second variable cannot be set', asy
   assert.deepEqual(runner.vars, {});
 });
 
+test('a variable that cannot be read is neither set nor cleared', async () => {
+  const runner = fakeRunner({ CLOUD_CODE_URL: DESIRED.CLOUD_CODE_URL, AICODE_ENDPOINT_URL: 'http://elsewhere:1' });
+  const get = runner.get;
+  let failures = 0;
+  runner.get = async (name) => {
+    if (name !== 'AICODE_ENDPOINT_URL') return get(name);
+    failures += 1;
+    throw new Error('no answer');
+  };
+  assert.deepEqual((await readEnv(runner, DESIRED)).AICODE_ENDPOINT_URL, { value: '', ours: false, unknown: true });
+  // It was asked twice before it was given up.
+  assert.equal(failures, 2);
+  const applied = await applyEnv(runner, DESIRED);
+  assert.deepEqual([applied.ok, applied.results, applied.conflicts], [false, { CLOUD_CODE_URL: 'kept', AICODE_ENDPOINT_URL: 'error' }, {}]);
+  assert.deepEqual(await clearEnv(runner, DESIRED), { CLOUD_CODE_URL: 'cleared', AICODE_ENDPOINT_URL: 'error' });
+  assert.deepEqual(runner.vars, { AICODE_ENDPOINT_URL: 'http://elsewhere:1' });
+
+  // One failure that does not repeat is not noticed.
+  const flaky = fakeRunner();
+  const flakyGet = flaky.get;
+  let first = true;
+  flaky.get = async (name) => {
+    if (first) {
+      first = false;
+      throw new Error('once');
+    }
+    return flakyGet(name);
+  };
+  assert.equal((await applyEnv(flaky, DESIRED)).ok, true);
+  assert.deepEqual(flaky.vars, DESIRED);
+});
+
 test('clearEnv removes our values and leaves foreign ones', async () => {
   const runner = fakeRunner({ CLOUD_CODE_URL: DESIRED.CLOUD_CODE_URL, AICODE_ENDPOINT_URL: 'http://elsewhere:1' });
   const results = await clearEnv(runner, DESIRED);
@@ -136,9 +230,12 @@ test('clearEnv removes our values and leaves foreign ones', async () => {
 });
 
 test('ps output is parsed', () => {
-  const line = '14597 Tue Nov 24 09:59:41 2026     /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --cloud_code_endpoint https://example.com';
+  const line = '14597   501 Tue Nov 24 09:59:41 2026     /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --cloud_code_endpoint https://example.com';
   const parsed = parsePsLine(line);
   assert.equal(parsed.pid, 14597);
+  // The user the process runs as: the app of another user of the machine is not ours.
+  assert.equal(parsed.uid, 501);
+  assert.equal(parsePsLine('  1     0 Mon Nov  2 08:00:00 2026     /sbin/launchd').uid, 0);
   assert.equal(new Date(parsed.startedAt).getFullYear(), 2026);
   assert.ok(parsed.command.startsWith('/Applications/Antigravity.app/'));
   assert.equal(parsePsLine('garbage'), null);

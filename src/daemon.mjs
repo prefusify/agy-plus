@@ -17,8 +17,8 @@ import {
   configMtime,
   ensureDataDir,
   files,
-  loadConfig,
   loadState,
+  readConfig,
   removeObsoleteFiles,
   saveConfig,
   saveState,
@@ -28,7 +28,7 @@ import { allOurEnv, applyEnv, clearEnv, ourEnv, ourUiEnv, readEnv, sessionEnvRun
 import { PING_PATH, createForwarder } from './forward.mjs';
 import { loadDictionary } from './l10n.mjs';
 import { BUILTIN_TEMPLATES, MODELS_KIND, effectiveTemplates, isValidFlagName } from './patch.mjs';
-import { createPeerCheck } from './peer.mjs';
+import { createPeerCheck, isOurListener as realIsOurListener } from './peer.mjs';
 import { languageServerCandidates } from './platform.mjs';
 import { createPriceStore } from './prices.mjs';
 import { createSkillManager, isValidSkillName } from './skills.mjs';
@@ -66,20 +66,19 @@ export function uiPatchGroups(catalogFile = CATALOG_FILE) {
   }
 }
 
-/** Ask whoever listens on a local port whether it is agy-plus. Resolves to its answer or null. */
-export function ping(port, timeoutMs = 1500) {
+/** GET a JSON answer from a local port. Resolves to it, or to null for anything else (also a body over `maxBytes`). */
+export function getJson(port, pathname, { timeoutMs = 8000, maxBytes = 16 * 1024 * 1024 } = {}) {
   return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: PING_PATH, timeout: timeoutMs, agent: false }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port, path: pathname, timeout: timeoutMs, agent: false }, (res) => {
       const chunks = [];
       let size = 0;
       res.on('data', (chunk) => {
         size += chunk.length;
-        if (size <= 4096) chunks.push(chunk);
+        if (size <= maxBytes) chunks.push(chunk);
       });
       res.on('end', () => {
         try {
-          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          resolve(body && body.app === 'agy-plus' ? body : null);
+          resolve(res.statusCode === 200 && size <= maxBytes ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null);
         } catch {
           resolve(null);
         }
@@ -90,6 +89,14 @@ export function ping(port, timeoutMs = 1500) {
     req.on('error', () => resolve(null));
   });
 }
+
+/** Ask whoever listens on a local port whether it is agy-plus. Resolves to its answer or null. */
+export async function ping(port, timeoutMs = 1500) {
+  const body = await getJson(port, PING_PATH, { timeoutMs, maxBytes: 4096 });
+  return body && body.app === 'agy-plus' ? body : null;
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function listen(server, port) {
   return new Promise((resolve, reject) => {
@@ -198,7 +205,10 @@ export function computePending({ enabled, client, base, page = {}, wantPage = fa
  * Start everything.
  * @returns {Promise<{ status: 'running', stop: Function, getState: Function, ports: object }
  *                 | { status: 'already-running' }>}
- * Throws an Error with code PORT_IN_USE when a port is taken by another program.
+ * Throws an Error with code PORT_IN_USE when a port is taken by another program (or by the
+ * agy-plus of another user), and with code PORT_UNAVAILABLE when the system refuses the port.
+ * In both cases, and when the daemon cannot answer on its own ports, our variables are
+ * cleared first.
  */
 export async function startDaemon({
   runner = sessionEnvRunner(),
@@ -215,11 +225,16 @@ export async function startDaemon({
   priceCheckMs = 30 * 60_000,
   priceWaitMs = 5000,
   peerCheck = createPeerCheck(),
+  isOurListener = realIsOurListener,
 } = {}) {
   ensureDataDir();
   removeObsoleteFiles();
-  let config = loadConfig();
-  if (!fs.existsSync(files.config())) saveConfig(config);
+  let { config, status: configStatus } = readConfig();
+  if (configStatus === 'missing') saveConfig(config);
+  // A config.json that cannot be read is never taken for an empty one: the settings in use
+  // stay as they are (at the start: the defaults) until the file is in order again.
+  let configInvalid = configStatus === 'invalid';
+  if (configInvalid) log('config.json cannot be read as JSON: the defaults are used until it is corrected');
   let mtime = configMtime();
   const ports = { ...config.ports };
   const baseEnv = ourEnv(ports);
@@ -246,6 +261,7 @@ export async function startDaemon({
   let modelNames = Array.isArray(persisted.modelNames) ? persisted.modelNames.filter((name) => typeof name === 'string').slice(0, 200) : [];
   let lastScript = null;
   let pageError = null;
+  let pageFailedAt = 0;
   // Title requests of the desktop app: how many were changed, and how many could not be
   // changed because the client words its instruction differently now.
   const titles = { rewritten: 0, rewrittenAt: null, changed: 0, changedAt: null, skipped: 0 };
@@ -264,6 +280,10 @@ export async function startDaemon({
   let stopped = false;
   let restarting = false;
 
+  // The ports are noted too: see readConfig.
+  const persist = () => saveState({ serverFlags, serverSeenAt, modelNames, ports });
+  if (!same(persisted.ports, ports)) persist();
+
   function onConfig(report) {
     const entry = {
       at: report.at,
@@ -278,11 +298,9 @@ export async function startDaemon({
     const isModels = report.kind === MODELS_KIND;
     const slot = isModels ? `${report.upstream}:models` : report.upstream;
     if (!isModels) lastInjection[report.upstream] = entry;
-    if (isModels && report.ok && Array.isArray(report.names) && report.names.length > 0) {
-      if (JSON.stringify(report.names) !== JSON.stringify(modelNames)) {
-        modelNames = report.names;
-        saveState({ serverFlags, serverSeenAt, modelNames });
-      }
+    if (isModels && report.ok && Array.isArray(report.names) && report.names.length > 0 && !same(report.names, modelNames)) {
+      modelNames = report.names;
+      persist();
     }
     if (isModels && report.ok && report.templates) {
       templates.seenAt = report.at;
@@ -307,10 +325,10 @@ export async function startDaemon({
     if (!isModels && report.ok && report.server) {
       const compact = compactFlags(report.server);
       serverSeenAt[report.upstream] = report.at;
-      if (JSON.stringify(compact) !== JSON.stringify(serverFlags[report.upstream])) {
+      if (!same(compact, serverFlags[report.upstream])) {
         serverFlags[report.upstream] = compact;
         serverVersion += 1;
-        saveState({ serverFlags, serverSeenAt, modelNames });
+        persist();
       }
     }
   }
@@ -366,8 +384,8 @@ export async function startDaemon({
   const pageFeatures = new Set(pageGroups.map((group) => group.feature).filter(Boolean));
   /** Does the running client need a restart for the step from `before` to `after`? */
   const restartNeeded = (before, after) =>
-    JSON.stringify(before.flags) !== JSON.stringify(after.flags) ||
-    JSON.stringify(before.templates || []) !== JSON.stringify(after.templates || []) ||
+    !same(before.flags, after.flags) ||
+    !same(before.templates || [], after.templates || []) ||
     Object.keys(BUILTIN_TEMPLATES).some((name) => before.features[name] !== after.features[name]) ||
     FEATURE_NAMES.some((name) => pageFeatures.has(name) && before.features[name] !== after.features[name]);
 
@@ -382,17 +400,40 @@ export async function startDaemon({
     if (!stopped) skills.reconcile(config.enabled ? config.disabledSkills : []);
   }
 
+  // The page archive, or the error of the search for it: { file, size, mtimeMs, entries | error }.
   let bundle = null;
-  /** The page archive of the installed language server. Found again when that program changes. */
+  /**
+   * The page archive of the installed language server. It is searched for again only when
+   * that program changes: the search reads a large part of a program of 200 MB, also when it
+   * finds nothing.
+   */
   function getBundle() {
+    const now = programNow();
+    if (!bundle || bundle.file !== now.file || bundle.size !== now.size || bundle.mtimeMs !== now.mtimeMs) {
+      try {
+        bundle = findUiBundle(now.file);
+      } catch (error) {
+        bundle = { ...now, error };
+      }
+    }
+    if (bundle.error) throw bundle.error;
+    return bundle;
+  }
+
+  /** The language server of the app as it is on disk now: { file, size, mtimeMs }. Throws when it is not there. */
+  function programNow() {
     const candidates = languageServerCandidates(config.appPath);
     const file = candidates.find((candidate) => fs.existsSync(candidate)) || candidates[candidates.length - 1];
-    const stat = fs.statSync(file);
-    if (!bundle || bundle.file !== file || bundle.size !== stat.size || bundle.mtimeMs !== stat.mtimeMs) {
-      bundle = null;
-      bundle = findUiBundle(file);
+    const { size, mtimeMs } = fs.statSync(file);
+    return { file, size, mtimeMs };
+  }
+
+  function programStamp() {
+    try {
+      return JSON.stringify(programNow());
+    } catch {
+      return '';
     }
-    return bundle;
   }
 
   /** The page variable may be set only when the page files can really be served. */
@@ -499,14 +540,20 @@ export async function startDaemon({
 
   function writeConfig(next) {
     saveConfig(next);
-    config = loadConfig();
+    config = readConfig().config;
+    configInvalid = false;
     mtime = configMtime();
   }
 
   // config.json edited by hand: pick the change up.
   async function reloadFromDisk() {
-    const next = loadConfig();
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const { config: next, status } = readConfig();
+    if (status === 'invalid') {
+      if (!configInvalid) log('config.json cannot be read as JSON: the last settings stay in use until it is corrected');
+      configInvalid = true;
+      return;
+    }
+    configInvalid = false;
     if (!same(next.ports, ports) || !same(next.upstreams, config.upstreams)) {
       log('ports or upstreams changed in config.json: stopping so that the service manager restarts the daemon');
       await stop();
@@ -514,6 +561,7 @@ export async function startDaemon({
       return;
     }
     const enabledChanged = next.enabled !== config.enabled;
+    const appChanged = next.appPath !== config.appPath;
     const templatesChanged = !same(next.templates, config.templates);
     const skillsChanged = !same(next.disabledSkills, config.disabledSkills);
     const flagsChanged = !same(next.flags, config.flags) || !same(next.features, config.features) || templatesChanged || skillsChanged;
@@ -523,7 +571,12 @@ export async function startDaemon({
       log(`config.json changed on disk (${Object.keys(config.flags).length} overrides, enabled=${config.enabled})`);
       if (restart) writeConfig({ ...config, flagsChangedAt: Date.now() });
     }
-    if (enabledChanged) await reconcileEnv();
+    if (appChanged) {
+      log(`appPath changed in config.json: ${config.appPath}`);
+      getApp.invalidate();
+    }
+    // The page variable depends on the page files of the app at that path.
+    if (enabledChanged || appChanged) await reconcileEnv();
     if (enabledChanged || skillsChanged) syncSkills();
     syncPrices();
   }
@@ -545,6 +598,7 @@ export async function startDaemon({
       changedAt: config.flagsChangedAt,
     });
     const warnings = [];
+    if (configInvalid) warnings.push({ code: 'config-invalid', detail: files.config() });
     if (!app.installed) warnings.push({ code: 'app-missing', detail: config.appPath });
     if (envState.status === 'conflict') {
       warnings.push({ code: 'env-conflict', detail: Object.keys(envState.conflicts).join(', ') });
@@ -668,7 +722,6 @@ export async function startDaemon({
 
   /** Write new overrides or features, when they differ from what is set. */
   async function applyChange({ flags = config.flags, features = config.features }) {
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     if (same(flags, config.flags) && same(features, config.features)) return;
     const flagsChanged = !same(flags, config.flags);
     // A feature that changes requests only works at once, without a restart of the client.
@@ -725,7 +778,7 @@ export async function startDaemon({
         else disabled.add(name);
       }
       const nextDisabled = [...disabled];
-      if (JSON.stringify(nextDisabled) !== JSON.stringify(config.disabledSkills)) {
+      if (!same(nextDisabled, config.disabledSkills)) {
         writeConfig({ ...config, disabledSkills: nextDisabled });
         log(`disabled skills changed: ${nextDisabled.join(', ') || 'none'}`);
         syncSkills();
@@ -792,6 +845,13 @@ export async function startDaemon({
     getL10n: () => (pageFeatureOn(PART_L10N) ? (dictionary ? { version: dictionary.version, data: dictionary.data } : null) : false),
     // The client can ask for its script while the first download of the prices still runs.
     beforeScript: () => (pricesOn() && !prices.table() ? prices.settled(priceWaitMs) : undefined),
+    // The app was updated or removed while the client runs. The page variable is taken away
+    // now, not at the next round a minute later: a client started meanwhile would get no page.
+    onFileError: () => {
+      if (Date.now() - pageFailedAt < 5000) return;
+      pageFailedAt = Date.now();
+      reconcileEnv();
+    },
     onScript: (report) => {
       lastScript = report;
       const made = Object.entries(report.parts).filter(([, part]) => part.ok).map(([name]) => name);
@@ -814,17 +874,25 @@ export async function startDaemon({
       await listen(entry.server, entry.port);
     } catch (err) {
       await closeAll();
-      if (err?.code !== 'EADDRINUSE') throw err;
-      const other = await ping(entry.port);
-      if (other) {
+      const taken = err?.code === 'EADDRINUSE';
+      const other = taken ? await ping(entry.port) : null;
+      // The agy-plus of another user of this machine is not ours: it answers our client with
+      // the settings of that user, and refuses our settings page. Only a clear "no" counts.
+      const foreign = other !== null && (await isOurListener(entry.port).catch(() => null)) === false;
+      if (other && !foreign) {
         // Another copy of us is serving. Its variables are valid; leave them alone.
         log(`port ${entry.port} is served by another agy-plus (pid ${other.pid ?? '?'})`);
         return { status: 'already-running' };
       }
       // Nobody of ours is listening. A variable that still points at us would break the client.
       await clearEnv(runner, allEnv).catch(() => {});
-      const error = new Error(`port ${entry.port} (${entry.name}) is used by another program`);
-      error.code = 'PORT_IN_USE';
+      const why = foreign
+        ? 'is used by the agy-plus of another user'
+        : taken
+          ? 'is used by another program'
+          : `cannot be opened: ${err?.message || err}`;
+      const error = new Error(`port ${entry.port} (${entry.name}) ${why}`);
+      error.code = taken ? 'PORT_IN_USE' : 'PORT_UNAVAILABLE';
       error.port = entry.port;
       throw error;
     }
@@ -844,12 +912,32 @@ export async function startDaemon({
   syncSkills();
   syncPrices();
 
+  let reloading = false;
+  // An update of the app brings a new language server, and the client starts again seconds
+  // later. Whether its page files can be served is looked at when the program on disk has
+  // changed and then stayed the same for one round (a program that is still being written
+  // keeps changing), and not only at the round of every minute: a client that starts with
+  // the page variable set, and cannot get its page from us, shows an empty window.
+  let program = { stamp: programStamp(), judged: true };
   const pollTimer = setInterval(() => {
     if (stopped) return;
+    const stamp = programStamp();
+    if (stamp !== program.stamp) program = { stamp, judged: false };
+    else if (!program.judged) {
+      program.judged = true;
+      reconcileEnv();
+    }
+    if (reloading) return;
     const now = configMtime();
-    if (now === mtime) return;
+    // A file that could not be read is read again at every tick: it may have been caught half written.
+    if (now === mtime && !configInvalid) return;
     mtime = now;
-    reloadFromDisk().catch((err) => log(`config reload failed: ${err?.message || err}`));
+    reloading = true;
+    reloadFromDisk()
+      .catch((err) => log(`config reload failed: ${err?.message || err}`))
+      .finally(() => {
+        reloading = false;
+      });
   }, pollMs);
   // Somebody may unset or change the variables while we run, or an app update may unpack builtin skills again.
   const envTimer = setInterval(() => {
@@ -861,21 +949,27 @@ export async function startDaemon({
   envTimer.unref?.();
   priceTimer.unref?.();
 
-  async function stop() {
-    if (stopped) return;
-    await envQueue.catch(() => {});
-    stopped = true;
-    clearInterval(pollTimer);
-    clearInterval(envTimer);
-    clearInterval(priceTimer);
-    // Variables first, listeners second.
-    try {
-      await clearEnv(runner, allEnv);
-      log('environment variables: cleared (daemon is stopping)');
-    } catch (err) {
-      log(`could not clear the environment variables: ${err?.message || err}`);
-    }
-    await closeAll();
+  let stopping = null;
+  /** Stop everything. Every caller gets the same promise: it is done when the variables are cleared and the ports are free. */
+  function stop() {
+    stopping ||= (async () => {
+      // First the mark, then the wait: a change of the variables that is still queued sees the
+      // mark and does nothing, so nothing can set a variable again after they were cleared below.
+      stopped = true;
+      await envQueue.catch(() => {});
+      clearInterval(pollTimer);
+      clearInterval(envTimer);
+      clearInterval(priceTimer);
+      // Variables first, listeners second.
+      try {
+        await clearEnv(runner, allEnv);
+        log('environment variables: cleared (daemon is stopping)');
+      } catch (err) {
+        log(`could not clear the environment variables: ${err?.message || err}`);
+      }
+      await closeAll();
+    })();
+    return stopping;
   }
 
   return { status: 'running', stop, getState, ports };

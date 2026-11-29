@@ -25,7 +25,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { dataDir, ensureDataDir } from './config.mjs';
-import { copyProgram, installedRoot } from './launchd.mjs';
+import { REMOVE, copyProgram, installedRoot, programDirs } from './launchd.mjs';
+import { retryBusy } from './run.mjs';
 import { powershell, psQuote, system32 } from './winshell.mjs';
 
 export const TASK_NAME = 'agy-plus';
@@ -46,23 +47,19 @@ function privateNode() {
   fs.mkdirSync(runtimeDir(), { recursive: true });
   const staging = `${target}.new`;
   fs.copyFileSync(process.execPath, staging);
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      fs.renameSync(staging, target);
-      return target;
-    } catch (err) {
-      if (attempt >= 20) {
-        fs.rmSync(staging, { force: true });
-        throw new Error(`could not replace ${target}: ${err.message}`);
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
-    }
+  try {
+    retryBusy(() => fs.renameSync(staging, target));
+  } catch (err) {
+    fs.rmSync(staging, { force: true });
+    throw new Error(`could not replace ${target}: ${err.message}`);
   }
+  return target;
 }
 
 /** What the task runs. Exported for the tests. */
 export function buildAction({ node, script, opensslConfig, home, conhost = system32('conhost.exe') }) {
-  const quote = (text) => `"${text}"`;
+  // Windows reads a backslash before a quote as part of the quote, so those at the end are doubled.
+  const quote = (text) => `"${String(text).replace(/\\+$/, '$&$&')}"`;
   const args = ['--headless', quote(node), `--openssl-config=${quote(opensslConfig)}`, quote(script), 'daemon'];
   if (home) args.push(`--home=${quote(home)}`);
   return { execute: conhost, arguments: args.join(' ') };
@@ -96,17 +93,22 @@ export function buildRemoveScript({ root }) {
   return `
 $task = Get-ScheduledTask -TaskName ${psQuote(TASK_NAME)} -ErrorAction SilentlyContinue
 if (-not $task) { 'absent'; return }
+# Switched off first: the trigger that fires every minute must not start it again meanwhile.
+Disable-ScheduledTask -TaskName ${psQuote(TASK_NAME)} -ErrorAction SilentlyContinue | Out-Null
 Stop-ScheduledTask -TaskName ${psQuote(TASK_NAME)} -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName ${psQuote(TASK_NAME)} -Confirm:$false
-# Ending the task ends conhost; make sure the daemon under it is gone before a new one starts.
+# Ending the task ends only conhost; the daemon under it is ended here, before a new one starts.
+# A daemon that was just being started shows up a moment later, so it must be gone three
+# times in a row. From here on nothing may stop the script: the task is already removed.
 $root = ${psQuote(root)}
 $deadline = (Get-Date).AddSeconds(10)
+$gone = 0
 do {
-  $left = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($root) -and $_.CommandLine.Contains(' daemon') })
-  if ($left.Count -eq 0) { break }
+  $left = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($root) -and $_.CommandLine.Contains(' daemon') })
+  if ($left.Count -eq 0) { $gone++ } else { $gone = 0 }
   foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
-  Start-Sleep -Milliseconds 300
-} while ((Get-Date) -lt $deadline)
+  if ($gone -lt 3) { Start-Sleep -Milliseconds 300 }
+} while ($gone -lt 3 -and (Get-Date) -lt $deadline)
 'removed'
 `;
 }
@@ -160,7 +162,6 @@ export async function load({ home = process.env.AGY_PLUS_HOME || '' } = {}) {
 }
 
 export function removeFiles({ purge = false } = {}) {
-  fs.rmSync(installedRoot(), { recursive: true, force: true });
-  fs.rmSync(runtimeDir(), { recursive: true, force: true });
-  if (purge) fs.rmSync(dataDir(), { recursive: true, force: true });
+  for (const dir of [...programDirs(), runtimeDir()]) fs.rmSync(dir, REMOVE);
+  if (purge) fs.rmSync(dataDir(), REMOVE);
 }

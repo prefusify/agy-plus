@@ -271,7 +271,7 @@ Windows 的 PowerShell 里对应的命令是 `Remove-Item Env:CLOUD_CODE_URL, En
 
 | 路径 | 说明 |
 | --- | --- |
-| `config.json` | 已修改的开关、功能项、端口与上游地址（支持手动编辑并自动重载） |
+| `config.json` | 已修改的开关、功能项、端口与上游地址（支持手动编辑并自动重载；写成无效的 JSON 时改动不生效、原有设置继续使用，设置页和 `agy-plus status` 会提示） |
 | `state.json` | 最近一次观测到的服务端开关快照与模型显示名称 |
 | `prices.json` | 从 `models.dev` 缓存的公开价格表 |
 | `skills-backup/` | 已关闭的内置技能备份目录 |
@@ -282,7 +282,8 @@ macOS 的登录自启配置文件位于 `~/Library/LaunchAgents/dev.agy-plus.dae
 
 ### Windows 版的已知限制
 
-- **变量在重启电脑后仍然保留**：Windows 的用户环境变量会写进注册表。登录后守护进程会自动启动并接管它们；如果守护进程无法启动，Antigravity 会连不上服务器，此时运行卸载命令或上面 FAQ 2 里的清除命令即可恢复。
+- **变量在重启电脑后仍然保留**：Windows 的用户环境变量会写进注册表。登录后守护进程会自动启动并接管它们；守护进程启动失败时（端口被占或被系统保留、数据目录不可用等）会先清掉这三个变量，之后打开的 Antigravity 直连 Google。只有连 `runtime\node.exe` 都运行不了时变量才会留下，Antigravity 会连不上服务器，此时运行卸载命令或上面 FAQ 2 里的清除命令即可恢复。
+- **重启 Antigravity 交给资源管理器**：设置页的「重启」和卸载时的重启，都是先请窗口正常关闭，再让资源管理器打开它，和从开始菜单打开一样（当前的环境变量、普通权限）。经 SSH 等桌面以外的会话运行卸载时不会重启，需要自己退出并重新打开。
 - 只在 x64 上实测过，Windows on ARM 未测。
 - 客户端默认按「仅为当前用户安装」的位置查找（`%LOCALAPPDATA%\Programs\Antigravity`）；装在别处时，请在 `config.json` 里把 `appPath` 改成安装目录。
 - 精选清单里标注的实测版本都是在 macOS 上测的；Windows 上已确认 AGY Plus 设置页、开发者设置页和界面汉化可用。「电脑操作」两项在 Windows 上未测。
@@ -296,7 +297,7 @@ npm test
 测试套件完全在沙盒内存与临时目录中运行，不会调用 `launchctl`、不改注册表和计划任务、不修改真实配置目录，也不访问外部网络。macOS 和 Windows 上都能运行。
 
 - **核心转发与改写**：[`src/forward.mjs`](src/forward.mjs)（HTTP 转发与标题请求改写）、[`src/patch.mjs`](src/patch.mjs)（实验开关与模型模板改写）、[`src/skills.mjs`](src/skills.mjs)（内置技能目录管理）、[`src/daemon.mjs`](src/daemon.mjs)（常驻进程）
-- **与系统相关的部分**：[`src/platform.mjs`](src/platform.mjs)（安装路径）、[`src/env.mjs`](src/env.mjs)（登录会话环境变量）、[`src/peer.mjs`](src/peer.mjs)（调用者检查）、[`src/client.mjs`](src/client.mjs) 与 [`src/client-windows.mjs`](src/client-windows.mjs)（查看与重启客户端）、[`src/launchd.mjs`](src/launchd.mjs) 与 [`src/taskscheduler.mjs`](src/taskscheduler.mjs)（登录自启）
+- **与系统相关的部分**：[`src/run.mjs`](src/run.mjs)（运行外部程序、原子写文件）、[`src/platform.mjs`](src/platform.mjs)（安装路径）、[`src/env.mjs`](src/env.mjs)（登录会话环境变量）、[`src/peer.mjs`](src/peer.mjs)（调用者检查）、[`src/client.mjs`](src/client.mjs) 与 [`src/client-windows.mjs`](src/client-windows.mjs)（查看与重启客户端）、[`src/launchd.mjs`](src/launchd.mjs) 与 [`src/taskscheduler.mjs`](src/taskscheduler.mjs)（登录自启）
 - **界面注入与设置页**：[`src/bundle.mjs`](src/bundle.mjs)（提取内置前端资源）、[`src/uipatch.mjs`](src/uipatch.mjs)（指示器与费用重算注入）、[`src/settingspage.mjs`](src/settingspage.mjs)（AGY Plus 设置页）、[`src/uiserver.mjs`](src/uiserver.mjs)（静态资源与接口服务）
 - **汉化与功能目录**：[`src/l10n.mjs`](src/l10n.mjs) & [`src/l10n/zh-CN.json`](src/l10n/zh-CN.json)（界面汉化与词条表）、[`src/catalog.json`](src/catalog.json)（精选功能清单，欢迎提交实测反馈）、[`tools/l10n-candidates.mjs`](tools/l10n-candidates.mjs)（扫描客户端新版本未翻译词条）
 

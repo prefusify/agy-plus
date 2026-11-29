@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { launchEnv, parseDetails, pickProcesses, readAsarVersion } from '../src/client-windows.mjs';
+import { launchEnv, openClient, parseDetails, pickProcesses, readAsarVersion } from '../src/client-windows.mjs';
 import { parseRegQuery, sessionEnvRunner } from '../src/env.mjs';
 import { judge, parseNetstat, sameSession } from '../src/peer.mjs';
 import { defaultAppPath, isValidAppPath, languageServerCandidates, mainExecutable } from '../src/platform.mjs';
@@ -213,6 +213,36 @@ test('a client that we start gets our variables as the user environment has them
   assert.equal(base.cloud_code_url, 'stale');
 });
 
+test('the app is started by Explorer, and by us only as a second choice and never with raised rights', async () => {
+  const attempt = async ({ appears, elevated, direct = true }) => {
+    const steps = [];
+    const result = await openClient(APP, {
+      viaExplorer: async (exe) => void steps.push(`explorer ${exe}`),
+      appeared: async () => appears,
+      elevated: async () => elevated,
+      directly: async () => {
+        steps.push('direct');
+        return direct;
+      },
+    });
+    return { result, steps };
+  };
+  // Explorer starts it: the environment is the one of the desktop now, the rights are normal.
+  assert.deepEqual(await attempt({ appears: true, elevated: true }), { result: { ok: true, how: 'explorer' }, steps: [`explorer ${APP}\\Antigravity.exe`] });
+  // Explorer did not: the daemon (which never has raised rights) starts it itself.
+  const second = await attempt({ appears: false, elevated: false });
+  assert.deepEqual(second.result, { ok: true, how: 'direct' });
+  assert.deepEqual(second.steps, [`explorer ${APP}\\Antigravity.exe`, 'direct']);
+  assert.deepEqual((await attempt({ appears: false, elevated: false, direct: false })).result, { ok: false, error: 'could not start the app' });
+  // From an administrator terminal, or when the rights are not known, we do not start it.
+  for (const elevated of [true, null]) {
+    const refused = await attempt({ appears: false, elevated });
+    assert.equal(refused.result.ok, false);
+    assert.match(refused.result.error, /open it yourself/);
+    assert.equal(refused.steps.includes('direct'), false);
+  }
+});
+
 test('the login task runs node through conhost without a window and ignores a broken OPENSSL_CONF', () => {
   const action = buildAction({
     node: 'C:\\Program Files\\nodejs\\node.exe',
@@ -227,6 +257,8 @@ test('the login task runs node through conhost without a window and ignores a br
   );
   const withHome = buildAction({ node: 'n', script: 's', opensslConfig: 'o', home: 'D:\\test home', conhost: 'c' });
   assert.match(withHome.arguments, / daemon --home="D:\\test home"$/);
+  // A backslash before the closing quote would make the quote a part of the value.
+  assert.match(buildAction({ node: 'n', script: 's', opensslConfig: 'o', home: 'D:\\data\\', conhost: 'c' }).arguments, / --home="D:\\data\\\\"$/);
 
   const script = buildRegisterScript({ action, workingDirectory: "C:\\Users\\O'Neil\\app" });
   assert.match(script, /-LogonType Interactive -RunLevel Limited/);
@@ -246,6 +278,12 @@ test('the login task runs node through conhost without a window and ignores a br
   const remove = buildRemoveScript({ root: 'C:\\Users\\Ann\\AppData\\Local\\agy-plus\\app' });
   assert.match(remove, /Unregister-ScheduledTask -TaskName 'agy-plus' -Confirm:\$false/);
   assert.match(remove, /\$root = 'C:\\Users\\Ann\\AppData\\Local\\agy-plus\\app'/);
+  // Switched off before it is stopped, so that the trigger of every minute cannot start it in between.
+  assert.ok(remove.indexOf('Disable-ScheduledTask') < remove.indexOf('Stop-ScheduledTask'));
+  assert.ok(remove.indexOf('Stop-ScheduledTask') < remove.indexOf('Unregister-ScheduledTask'));
+  // After the task is removed, nothing may end the script with an error.
+  assert.match(remove, /Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue/);
+  assert.match(remove, /\$gone -lt 3/);
 });
 
 test('PowerShell strings and encoded commands', () => {

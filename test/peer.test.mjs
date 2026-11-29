@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import test from 'node:test';
-import { createPeerCheck, judge, parseSockets } from '../src/peer.mjs';
+import { createPeerCheck, isOurListener, judge, parseSockets } from '../src/peer.mjs';
 import { waitFor } from './helpers.mjs';
 
 // What `lsof -nP -a -u <uid> -iTCP -Fpn` prints, shortened.
@@ -301,4 +301,15 @@ test('lsof: a program that accepts connections itself is recognized with its cal
   t.after(() => client.destroy());
   await waitFor(() => accepted.length === 1);
   assert.equal(await createPeerCheck()(accepted[0]), true);
+});
+
+test('lsof: a port that a program of ours waits on is ours, and a port nobody of ours waits on is not', { skip: !realLsof }, async (t) => {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  assert.equal(await isOurListener(port), true);
+  await new Promise((resolve) => server.close(resolve));
+  // Nobody waits there now. A program of another user would look the same: lsof does not list it.
+  assert.equal(await isOurListener(port), false);
+  t.diagnostic(`port ${port}`);
 });

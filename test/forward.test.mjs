@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import test from 'node:test';
 import zlib from 'node:zlib';
 import { PING_PATH, TITLE_NEW, TITLE_OLD, clientOf, createForwarder, rewriteTitleRequest } from '../src/forward.mjs';
@@ -299,6 +300,54 @@ test('a connection upgrade is tunnelled in both directions', async (t) => {
     reports.map((r) => [r.status, r.client, r.agent, r.kind]),
     [[101, 'cli', CLI_AGENT, null]]
   );
+});
+
+test('an upgrade that the upstream refuses gets the answer of the upstream, as a plain body that ends with the connection', async (t) => {
+  // No listener for upgrades: the server answers as it answers any request, in chunks.
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(426, { 'content-type': 'text/plain', 'x-kept': 'yes' });
+    res.write('no ');
+    res.end('upgrade here');
+  });
+  const upstreamPort = await listen(upstream);
+  const reports = [];
+  const forwarder = createForwarder({
+    name: 'aicode',
+    upstream: `http://127.0.0.1:${upstreamPort}`,
+    getFlags: () => ({}),
+    onRequest: (report) => reports.push(report),
+  });
+  const port = await listen(forwarder);
+  t.after(async () => {
+    await close(forwarder);
+    await close(upstream);
+  });
+
+  const raw = await new Promise((resolve, reject) => {
+    const chunks = [];
+    const socket = net.connect(port, '127.0.0.1', () => {
+      socket.write(`GET /v1alpha/live HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: test-echo\r\nUser-Agent: ${CLI_AGENT}\r\n\r\n`);
+    });
+    socket.setTimeout(2000, () => socket.destroy(new Error('no answer within 2 s')));
+    socket.on('data', (chunk) => chunks.push(chunk));
+    socket.on('end', () => resolve(Buffer.concat(chunks).toString('latin1')));
+    socket.on('error', reject);
+  });
+  const [head, body] = raw.split('\r\n\r\n');
+  const lines = head.toLowerCase().split('\r\n');
+  assert.equal(lines[0], 'http/1.1 426 upgrade required');
+  assert.ok(lines.includes('x-kept: yes'));
+  assert.ok(lines.includes('connection: close'));
+  // The body went through without its chunk frames, so the head must not announce them.
+  assert.equal(lines.some((line) => line.startsWith('transfer-encoding')), false);
+  assert.equal(body, 'no upgrade here');
+  assert.deepEqual(reports.map((r) => [r.status, r.client]), [[426, 'cli']]);
+});
+
+test('a forwarder sets no time limit of its own for a request to arrive', () => {
+  const forwarder = createForwarder({ name: 'aicode', upstream: 'https://example.invalid', getFlags: () => ({}) });
+  assert.equal(forwarder.requestTimeout, 0);
+  assert.ok(forwarder.keepAliveTimeout > 90_000);
 });
 
 test('an unreachable upstream gives 502', async (t) => {
