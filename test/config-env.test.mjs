@@ -289,3 +289,9 @@ test('templates and disabledSkills are normalized and invalid entries dropped', 
   assert.deepEqual(cfg.templates, [validTpl]);
   assert.deepEqual(cfg.disabledSkills, ['antigravity_guide', 'automation']);
 });
+
+test('the daily look for a newer version is on unless the config says false', () => {
+  assert.equal(normalizeConfig(null).updateCheck, true);
+  assert.equal(normalizeConfig({ updateCheck: false }).updateCheck, false);
+  for (const odd of [true, 'false', 0, null, undefined, []]) assert.equal(normalizeConfig({ updateCheck: odd }).updateCheck, true, JSON.stringify(odd));
+});

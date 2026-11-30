@@ -4,13 +4,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import vm from 'node:vm';
 import path from 'node:path';
 import test from 'node:test';
 import { launchEnv, openClient, parseDetails, pickProcesses, readAsarVersion } from '../src/client-windows.mjs';
 import { parseRegQuery, sessionEnvRunner } from '../src/env.mjs';
 import { judge, parseNetstat, sameSession } from '../src/peer.mjs';
 import { defaultAppPath, isValidAppPath, languageServerCandidates, mainExecutable } from '../src/platform.mjs';
-import { TASK_NAME, buildAction, buildRegisterScript, buildRemoveScript, explainTaskError } from '../src/taskscheduler.mjs';
+import { RESTART_HELPER, TASK_NAME, buildAction, buildRegisterScript, buildRemoveScript, buildRestartScript, explainTaskError, restartSoon } from '../src/taskscheduler.mjs';
 import { encodeCommand, parseTasklist, psQuote } from '../src/winshell.mjs';
 
 const APP = 'C:\\Users\\Ann\\AppData\\Local\\Programs\\Antigravity';
@@ -335,3 +336,37 @@ test('install.ps1 and install.sh download the same Node.js version', () => {
   const ps = installer.toString('utf8');
   assert.equal(ps.match(/\$NodeVersion = '([\d.]+)'/)[1], sh.match(/NODE_VERSION="([\d.]+)"/)[1]);
 });
+
+test('after an update the task is started again as soon as the old daemon and its run have ended', () => {
+  const script = buildRestartScript({ pid: 4242 });
+  // First the old daemon must be gone, then the old run of the task (IgnoreNew would skip a start).
+  assert.ok(script.indexOf('Wait-Process -Id 4242') < script.indexOf('Start-ScheduledTask'));
+  assert.match(script, /\$task\.State -ne 'Running'\) \{ Start-ScheduledTask -TaskName 'agy-plus'; break \}/);
+  // A task that was removed or switched off meanwhile is not started.
+  assert.match(script, /if \(-not \$task -or \$task\.State -eq 'Disabled'\) \{ break \}/);
+  // Only a number gets into the script.
+  assert.match(buildRestartScript({ pid: '1; Remove-Item C:\\' }), /Wait-Process -Id NaN/);
+  assert.equal(/[^\x00-\x7f]/.test(script), false);
+});
+
+test('the restart helper is a detached Node.js process with the options of the daemon, and it runs PowerShell only after the daemon ended', () => {
+  const started = [];
+  const fake = { on() {}, unref() { started.push('unref'); } };
+  restartSoon({ pid: 4242, spawnImpl: (file, args, options) => (started.push({ file, args, options }), fake) });
+  const [{ file, args, options }, last] = started;
+  assert.equal(file, process.execPath);
+  assert.deepEqual(args.slice(0, process.execArgv.length + 2), [...process.execArgv, '-e', RESTART_HELPER]);
+  assert.equal(args.at(-3), '4242');
+  assert.match(args.at(-2), /powershell\.exe$/i);
+  assert.equal(Buffer.from(args.at(-1), 'base64').toString('utf16le'), buildRestartScript({ pid: 4242 }));
+  assert.deepEqual(options, { detached: true, stdio: 'ignore', windowsHide: true });
+  assert.equal(last, 'unref');
+  // The helper is a whole program that compiles, and it gives up waiting after 30 seconds.
+  assert.doesNotThrow(() => new vm.Script(RESTART_HELPER));
+  assert.match(RESTART_HELPER, /Date\.now\(\) - started < 30000/);
+  // A helper that cannot start is only noted: the task still starts again within a minute.
+  const logs = [];
+  restartSoon({ log: (m) => logs.push(m), spawnImpl: () => { throw new Error('ENOENT'); } });
+  assert.deepEqual(logs, ['restart: could not start the helper (ENOENT); the task starts again within a minute']);
+});
+

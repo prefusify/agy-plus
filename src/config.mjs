@@ -18,6 +18,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   templates: [],
   disabledSkills: [],
   pageLanguage: 'auto',
+  updateCheck: true,
   flagsChangedAt: 0,
   ports: { cloudcode: 47931, aicode: 47932, devui: 47933 },
   upstreams: {
@@ -59,6 +60,7 @@ export const PAGE_LANGUAGES = Object.freeze(['auto', 'zh', 'en']);
 
 export const files = {
   prices: () => path.join(dataDir(), 'prices.json'),
+  update: () => path.join(dataDir(), 'update.json'),
   config: () => path.join(dataDir(), 'config.json'),
   state: () => path.join(dataDir(), 'state.json'),
   log: () => path.join(dataDir(), 'daemon.log'),
@@ -105,6 +107,8 @@ export function normalizeConfig(raw) {
     templates,
     disabledSkills,
     pageLanguage: PAGE_LANGUAGES.includes(input.pageLanguage) ? input.pageLanguage : 'auto',
+    // The daily look for a newer version (update.mjs). Only an explicit false turns it off.
+    updateCheck: input.updateCheck !== false,
     flagsChangedAt: Number.isFinite(input.flagsChangedAt) ? input.flagsChangedAt : 0,
     ports: {
       cloudcode: validPort(ports.cloudcode, DEFAULT_CONFIG.ports.cloudcode),

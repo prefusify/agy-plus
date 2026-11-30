@@ -15,6 +15,7 @@ import {
   FEATURE_NAMES,
   PAGE_LANGUAGES,
   configMtime,
+  dataDir,
   ensureDataDir,
   files,
   loadState,
@@ -34,9 +35,14 @@ import { createPriceStore } from './prices.mjs';
 import { createSkillManager, isValidSkillName } from './skills.mjs';
 import { PART_COSTS, PART_INDICATOR, PART_L10N, PART_SETTINGS } from './uipatch.mjs';
 import { createUiServer } from './uiserver.mjs';
+import { createSelfUpdater } from './selfupdate.mjs';
+import { createUpdateChecker } from './update.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-export const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+const PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+export const VERSION = PACKAGE.version;
+/** Raised in a version whose login item or installers need a new install (see update.mjs). */
+export const LOGIN_ITEM = Number.isSafeInteger(PACKAGE.agyPlus?.loginItem) ? PACKAGE.agyPlus.loginItem : null;
 
 const UPSTREAM_NAMES = ['cloudcode', 'aicode'];
 const MAX_OVERRIDES = 2000;
@@ -224,6 +230,11 @@ export async function startDaemon({
   fetchPriceList,
   priceCheckMs = 30 * 60_000,
   priceWaitMs = 5000,
+  fetchLatestVersion,
+  updateCheckMs = 30 * 60_000,
+  programRoot = ROOT,
+  downloadUpdate,
+  restartDelayMs = 300,
   peerCheck = createPeerCheck(),
   isOurListener = realIsOurListener,
 } = {}) {
@@ -399,6 +410,26 @@ export async function startDaemon({
   function syncSkills() {
     if (!stopped) skills.reconcile(config.enabled ? config.disabledSkills : []);
   }
+  const updater = createSelfUpdater({
+    programRoot,
+    installRoot: path.join(dataDir(), 'app'),
+    current: VERSION,
+    loginItem: LOGIN_ITEM,
+    log,
+    ...(downloadUpdate ? { download: downloadUpdate } : {}),
+  });
+  const updates = createUpdateChecker({
+    file: files.update(),
+    current: VERSION,
+    loginItem: LOGIN_ITEM,
+    selfInstall: updater.selfInstall,
+    log,
+    ...(fetchLatestVersion ? { fetchLatest: fetchLatestVersion } : {}),
+  });
+  /** The daily look for a newer agy-plus. It does not depend on rewriting being on. */
+  function syncUpdates() {
+    if (!stopped && config.updateCheck) updates.checkIfStale();
+  }
 
   // The page archive, or the error of the search for it: { file, size, mtimeMs, entries | error }.
   let bundle = null;
@@ -566,6 +597,7 @@ export async function startDaemon({
     const skillsChanged = !same(next.disabledSkills, config.disabledSkills);
     const flagsChanged = !same(next.flags, config.flags) || !same(next.features, config.features) || templatesChanged || skillsChanged;
     const restart = enabledChanged || restartNeeded(config, next);
+    if (next.updateCheck !== config.updateCheck) log(`update check: turned ${next.updateCheck ? 'on' : 'off'} in config.json`);
     config = next;
     if (enabledChanged || flagsChanged) {
       log(`config.json changed on disk (${Object.keys(config.flags).length} overrides, enabled=${config.enabled})`);
@@ -579,6 +611,7 @@ export async function startDaemon({
     if (enabledChanged || appChanged) await reconcileEnv();
     if (enabledChanged || skillsChanged) syncSkills();
     syncPrices();
+    syncUpdates();
   }
 
   const getApp = cached(() => client.appInfo(config.appPath), 30_000);
@@ -679,6 +712,7 @@ export async function startDaemon({
       overrides: config.flags,
       features: { ...config.features },
       pageLanguage: config.pageLanguage,
+      update: { ...updates.view(config.updateCheck), installing: updater.busy() },
       prices: prices.view(modelNames),
       l10n: { ready: dictionary !== null, words: dictionary?.count ?? 0 },
       titles: { ...titles },
@@ -814,6 +848,38 @@ export async function startDaemon({
       return { ok: true };
     },
 
+    /** Turn the daily look for a newer version on or off. Takes effect at once. */
+    async setUpdateCheck(enabled) {
+      if (typeof enabled !== 'boolean') return { ok: false, error: 'bad-request' };
+      if (enabled !== config.updateCheck) {
+        writeConfig({ ...config, updateCheck: enabled });
+        log(`update check: turned ${enabled ? 'on' : 'off'}`);
+        syncUpdates();
+      }
+      return { ok: true };
+    },
+
+    /** Look for a newer version now. This is asked for by hand, so it also runs while the daily look is off. */
+    async checkUpdate() {
+      const result = await updates.check();
+      return result.ok ? { ok: true } : { ok: false, error: 'check-failed', detail: result.error };
+    },
+
+    /**
+     * Install the newer version (selfupdate.mjs), then stop: the login item starts the daemon
+     * again from the new files. The answer goes out first, so the page learns that it worked.
+     */
+    async installUpdate() {
+      if (stopped) return { ok: false, error: 'busy' };
+      const result = await updater.install();
+      if (!result.ok) return result;
+      log(`update: stopping, so that the login item starts ${result.version}`);
+      setTimeout(() => {
+        stop().then(() => onFatal('updated'));
+      }, restartDelayMs);
+      return { ok: true, version: result.version };
+    },
+
     async restartClient() {
       if (restarting) return { ok: false, error: 'busy' };
       restarting = true;
@@ -911,6 +977,7 @@ export async function startDaemon({
   await reconcileEnv();
   syncSkills();
   syncPrices();
+  syncUpdates();
 
   let reloading = false;
   // An update of the app brings a new language server, and the client starts again seconds
@@ -945,9 +1012,11 @@ export async function startDaemon({
     syncSkills();
   }, envCheckMs);
   const priceTimer = setInterval(syncPrices, priceCheckMs);
+  const updateTimer = setInterval(syncUpdates, updateCheckMs);
   pollTimer.unref?.();
   envTimer.unref?.();
   priceTimer.unref?.();
+  updateTimer.unref?.();
 
   let stopping = null;
   /** Stop everything. Every caller gets the same promise: it is done when the variables are cleared and the ports are free. */
@@ -960,6 +1029,7 @@ export async function startDaemon({
       clearInterval(pollTimer);
       clearInterval(envTimer);
       clearInterval(priceTimer);
+      clearInterval(updateTimer);
       // Variables first, listeners second.
       try {
         await clearEnv(runner, allEnv);

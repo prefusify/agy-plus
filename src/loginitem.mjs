@@ -4,4 +4,4 @@
 
 const impl = process.platform === 'win32' ? await import('./taskscheduler.mjs') : await import('./launchd.mjs');
 
-export const { isLoaded, unload, load, removeFiles, installedRoot, location } = impl;
+export const { isLoaded, unload, load, removeFiles, installedRoot, location, restartSoon } = impl;

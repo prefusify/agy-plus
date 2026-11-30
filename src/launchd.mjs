@@ -14,7 +14,8 @@ import { retryBusy, run, sleep } from './run.mjs';
 
 export const LABEL = 'dev.agy-plus.daemon';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const COPIED = ['bin', 'src', 'package.json', 'LICENSE', 'README.md'];
+/** What an install copies, and what the update button replaces (selfupdate.mjs). */
+export const PROGRAM_PARTS = Object.freeze(['bin', 'src', 'package.json', 'LICENSE', 'README.md']);
 /** Removing a folder, tried again for a few seconds while Windows still holds a file in it. */
 export const REMOVE = Object.freeze({ recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
 
@@ -96,7 +97,7 @@ export function copyProgram() {
   const old = `${target}.old`;
   for (const dir of [staging, old]) fs.rmSync(dir, REMOVE);
   fs.mkdirSync(staging, { recursive: true });
-  for (const name of COPIED) {
+  for (const name of PROGRAM_PARTS) {
     const from = path.join(ROOT, name);
     if (fs.existsSync(from)) fs.cpSync(from, path.join(staging, name), { recursive: true });
   }
@@ -143,6 +144,9 @@ export async function load({ home = process.env.AGY_PLUS_HOME || '' } = {}) {
   const result = await launchctl('bootstrap', domain(), file);
   return { ok: result.ok, stderr: result.stderr.trim(), plist: file, root };
 }
+
+/** After an update the daemon ends with an error code, and launchd starts it again by itself (KeepAlive). */
+export function restartSoon() {}
 
 export function removeFiles({ purge = false } = {}) {
   fs.rmSync(plistPath(), { force: true });

@@ -8,7 +8,7 @@
 
 - **不修改客户端安装包**：通过语言服务器原生支持的环境变量加载增强界面与转发配置，不破坏应用签名，客户端更新后无需重新打补丁。
 - **免安装根证书**：不做系统级 HTTPS 中间人劫持（MITM），仅接管客户端显式允许覆盖的本地端点变量。
-- **纯本地运行、零第三方依赖**：仅绑定 `127.0.0.1`。除可选的「估算费用」会定期拉取 `models.dev` 公开价格表外，不向任何外部服务发送请求。
+- **纯本地运行、零第三方依赖**：仅绑定 `127.0.0.1`。对外只发两种请求：可选的「估算费用」定期拉取 `models.dev` 公开价格表；「自动检查更新」每天从 GitHub 读取一次最新版本号（可在设置页关闭）。两者都不携带你的数据。
 - **不影响命令行 `agy`**：通过 `User-Agent` 区分请求来源，仅增强桌面端请求，命令行 `agy` 流量原样透传。
 
 支持 macOS 与 Windows（Windows 10 1809+，64 位），已在 Antigravity 2.36.0 上实测。
@@ -114,7 +114,7 @@ irm https://raw.githubusercontent.com/prefusify/agy-plus/main/install.ps1 | iex
 
 - **重启生效**：安装完成后，**完全退出并重新打开 Antigravity**（Windows 请从开始菜单或任务栏启动，不要从安装前已打开的终端启动），即可在「设置 → AGY Plus」中勾选功能。
 - **自带运行时**：本机没有 Node.js 18+ 时，安装脚本会自动下载官方独立 Node.js 运行时（校验 SHA-256）至 `agy-plus` 数据目录，无需管理员或 `sudo` 权限，不污染系统环境（macOS 自动下载需 13.5+）。
-- **更新**：重新执行安装命令即可完成更新（会重启后台常驻进程，正在生成的回复会中断）。
+- **更新**：有新版本时，「设置 → AGY Plus」页顶部会提示，`agy-plus status` 也会显示。点「立即更新」即可，agy-plus 会自己下载、换上新版并重启后台常驻进程（正在生成的回复会中断）；完成后按页面提示重启 Antigravity，新版界面才会生效。新版需要更新的 Node.js 或改了开机启动的设置时，页面会改为给出安装命令，重新执行上面的安装命令即可。0.3.0 及更早的版本没有这个提示和按钮，请自己重新执行一次安装命令。
 - **代理用户**：本地转发直连网络，不读取系统代理设置；若需代理访问 Google，请开启代理软件的 **TUN 模式（增强模式）**。
 - **Windows 自定义安装路径**：默认查找 `%LOCALAPPDATA%\Programs\Antigravity`；若客户端装在其他目录，请在 `config.json` 中设置 `appPath`。
 
@@ -128,11 +128,13 @@ cd agy-plus
 node bin/agy-plus.mjs install
 ```
 
+从源码安装的，更新时先 `git pull`，再执行一次 `node bin/agy-plus.mjs install`。
+
 在仓库内执行 `npm link` 后，可在任意位置使用 `agy-plus` 命令：
 
 | 命令 | 作用 |
 | --- | --- |
-| `agy-plus status` | 查看后台进程、环境变量、客户端连接与当前生效的改动 |
+| `agy-plus status` | 查看后台进程、有没有新版本、环境变量、客户端连接与当前生效的改动 |
 | `agy-plus skills [list \| off \| on]` | 查看或开关内置技能目录（默认操作 `antigravity_guide`） |
 | `agy-plus uninstall [--restart-client] [--purge]` | 卸载并自动恢复已备份的内置技能；可选顺带重启客户端或清除配置与日志 |
 | `agy-plus daemon` | 在前台运行守护进程（用于调试） |
@@ -220,6 +222,7 @@ Remove-Item Env:CLOUD_CODE_URL, Env:AICODE_ENDPOINT_URL, Env:AGY_DEV_UI_URL
 | `config.json` | 开关、增强功能、模板规则、端口与上游配置（支持手动编辑并热加载） |
 | `state.json` | 最近观测到的服务端开关快照与模型名称 |
 | `prices.json` | 从 `models.dev` 缓存的公开价格表 |
+| `update.json` | 最近一次检查更新的结果：GitHub 上的最新版本号与检查时间 |
 | `skills-backup/` | 已关闭的内置技能备份 |
 | `daemon.log` | 守护进程运行日志 |
 | `app/` 与 `runtime/` | 安装复制的程序代码与独立 Node.js 运行时 |
@@ -233,6 +236,12 @@ npm test
 ```
 
 测试套件在内存与临时目录中隔离运行，不修改系统登录项、环境变量或真实配置目录，也不访问网络，支持 macOS 与 Windows。
+
+### 发布新版本
+
+把 `package.json` 里的 `version` 改大，再推送到 `main` 分支。已安装的 agy-plus 每天读一次这个版本号，一天之内就会在设置页提示更新。只改文档等不需要通知用户的改动，不用改版本号。
+
+设置页的「立即更新」只换程序文件，不重新注册登录项，也不下载 Node.js。所以改了登录项（`src/launchd.mjs` 的 plist、`src/taskscheduler.mjs` 的计划任务）或安装脚本、需要用户重新安装时，要把 `package.json` 里的 `agyPlus.loginItem` 加一；提高 `engines.node` 也会让按钮改为给出安装命令。要在本机试整个更新流程，可以给常驻进程设环境变量 `AGY_PLUS_UPDATE_FROM`，指向一个提供 `package.json` 和 `main.tar.gz` 的地址。
 
 ## 许可证与致谢
 

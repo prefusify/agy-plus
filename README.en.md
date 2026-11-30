@@ -8,7 +8,7 @@
 
 - **No app bundle modification**: Uses native environment variables supported by Antigravity's language server. Code signing stays intact and nothing needs re-patching after app updates.
 - **No root certificates or HTTPS MITM**: Connects cleanly through local endpoint overrides without intercepting system-wide HTTPS traffic.
-- **Runs locally with zero dependencies**: Binds strictly to `127.0.0.1`. Only the optional "Estimated costs" feature periodically fetches the public price list from `models.dev`.
+- **Runs locally with zero dependencies**: Binds strictly to `127.0.0.1`. It sends only two kinds of outside requests: the optional "Estimated costs" feature periodically fetches the public price list from `models.dev`, and "Check for updates" reads the newest version number from GitHub once a day (you can turn it off in Settings). Neither carries any of your data.
 - **Leaves the `agy` CLI untouched**: Identifies traffic by `User-Agent` so only desktop app requests are enhanced while CLI traffic passes through unchanged.
 
 Supports macOS and Windows (Windows 10 1809+, 64-bit), tested on Antigravity 2.36.0.
@@ -114,7 +114,7 @@ irm https://raw.githubusercontent.com/prefusify/agy-plus/main/install.ps1 | iex
 
 - **Restart to activate**: After installing, **quit and reopen Antigravity** (on Windows, launch it from the Start menu or taskbar rather than a terminal opened before install), then open **Settings → AGY Plus**.
 - **Self-contained runtime**: If Node.js 18+ is not installed, the installer automatically downloads an official standalone Node.js runtime (verified with SHA-256) into `agy-plus`'s own data directory without `sudo` or admin rights (auto-download requires macOS 13.5+).
-- **Updating**: Re-run the install command above (restarts the background daemon; any reply currently streaming will be interrupted).
+- **Updating**: When a new version is out, the top of **Settings → AGY Plus** says so; `agy-plus status` shows it too. Click **Update now**: agy-plus downloads and installs the new version and restarts its background daemon (a reply that is being written is cut off). Then restart Antigravity when the page asks, to load the new page. When a version needs a newer Node.js or changes how agy-plus starts at login, the page gives the install command instead; re-run the install command above. Versions 0.3.0 and earlier have neither the notice nor the button, so re-run the install command once yourself.
 - **Proxy users**: The local forwarder connects directly and ignores system proxy settings; enable your proxy tool's **TUN / Enhanced mode** if needed to reach Google.
 - **Custom Windows install path**: Antigravity is looked up in `%LOCALAPPDATA%\Programs\Antigravity` by default; if installed elsewhere, set `appPath` in `config.json`.
 
@@ -128,11 +128,13 @@ cd agy-plus
 node bin/agy-plus.mjs install
 ```
 
+To update a source install, run `git pull`, then `node bin/agy-plus.mjs install` again.
+
 Run `npm link` in the repo to use the `agy-plus` CLI globally:
 
 | Command | Description |
 | --- | --- |
-| `agy-plus status` | Displays daemon health, environment variables, client routing state, and active overrides |
+| `agy-plus status` | Displays daemon health, whether a newer version is out, environment variables, client routing state, and active overrides |
 | `agy-plus skills [list \| off \| on]` | Lists or toggles builtin skill folders (defaults to `antigravity_guide`) |
 | `agy-plus uninstall [--restart-client] [--purge]` | Uninstalls and restores backed-up builtin skills; optionally restarts Antigravity or deletes config/logs |
 | `agy-plus daemon` | Runs the daemon in the foreground (for debugging) |
@@ -220,6 +222,7 @@ All runtime files live in the data directory: `~/Library/Application Support/agy
 | `config.json` | Flag overrides, built-in features, template rules, ports, and upstream URLs (hand-editable; auto-reloads) |
 | `state.json` | Last seen server flag snapshot and model display names |
 | `prices.json` | Cached price list from `models.dev` |
+| `update.json` | Result of the last update check: the newest version on GitHub and when it was checked |
 | `skills-backup/` | Backup folder for disabled builtin skills |
 | `daemon.log` | Daemon event log |
 | `app/` & `runtime/` | Installed program copy and standalone Node.js runtime |
@@ -233,6 +236,12 @@ npm test
 ```
 
 The test suite runs completely isolated in memory and temporary folders — it never modifies login items, environment variables, or your real settings directory, and makes no network requests. Runs on macOS and Windows.
+
+### Releasing
+
+Raise `version` in `package.json` and push to `main`. Installed copies read that number once a day, so they show the update notice within a day. Changes that users need not hear about, such as docs only, keep the version.
+
+**Update now** in Settings replaces the program files only: it does not register the login item again or download Node.js. So when a release changes the login item (the plist in `src/launchd.mjs`, the task in `src/taskscheduler.mjs`) or the install scripts in a way that needs a new install, raise `agyPlus.loginItem` in `package.json`; raising `engines.node` also makes the page give the install command instead. To try a whole update locally, give the daemon the environment variable `AGY_PLUS_UPDATE_FROM`, pointing at a place that serves `package.json` and `main.tar.gz`.
 
 ## License & Credits
 

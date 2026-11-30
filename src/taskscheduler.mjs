@@ -22,12 +22,13 @@
 // behind; an elevated process over SSH may not follow the folder links that scoop makes);
 // --openssl-config with an empty file of our own makes it ignore the variable.
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dataDir, ensureDataDir } from './config.mjs';
 import { REMOVE, copyProgram, installedRoot, programDirs } from './launchd.mjs';
 import { retryBusy } from './run.mjs';
-import { powershell, psQuote, system32 } from './winshell.mjs';
+import { POWERSHELL, encodeCommand, powershell, psQuote, system32 } from './winshell.mjs';
 
 export const TASK_NAME = 'agy-plus';
 export { installedRoot };
@@ -159,6 +160,62 @@ export async function load({ home = process.env.AGY_PLUS_HOME || '' } = {}) {
   });
   const result = await powershell(buildRegisterScript({ action, workingDirectory: root }), { timeout: 60000 });
   return { ok: result.ok, stderr: explainTaskError(result.stderr), plist: location(), root };
+}
+
+/**
+ * The script that starts the task again once the daemon `pid` has ended. While the old run
+ * of the task still counts as running, a start would be skipped (IgnoreNew), so it waits for
+ * that too. A task that was removed or switched off meanwhile is left alone. Exported for the tests.
+ */
+export function buildRestartScript({ pid }) {
+  return `
+$ErrorActionPreference = 'SilentlyContinue'
+Wait-Process -Id ${Number(pid)} -Timeout 30
+for ($i = 0; $i -lt 80; $i++) {
+  $task = Get-ScheduledTask -TaskName ${psQuote(TASK_NAME)}
+  if (-not $task -or $task.State -eq 'Disabled') { break }
+  if ($task.State -ne 'Running') { Start-ScheduledTask -TaskName ${psQuote(TASK_NAME)}; break }
+  Start-Sleep -Milliseconds 250
+}
+`;
+}
+
+/**
+ * The helper of restartSoon, a Node.js program: it waits until the daemon `pid` has ended,
+ * then runs the restart script with PowerShell. Arguments: pid, powershell.exe, the script
+ * as an encoded command. Exported for the tests.
+ */
+export const RESTART_HELPER = `
+const { execFile } = require('child_process');
+const [pid, powershell, script] = [Number(process.argv[1]), process.argv[2], process.argv[3]];
+const started = Date.now();
+const alive = () => { try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; } };
+const wait = () => {
+  if (alive() && Date.now() - started < 30000) { setTimeout(wait, 200); return; }
+  execFile(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', script], { windowsHide: true, timeout: 60000 }, () => process.exit(0));
+};
+wait();
+`;
+
+/**
+ * After an update the daemon ends, and the task should start it again at once, not at the
+ * next start of every minute. A helper waits for this process to end and starts the task.
+ *
+ * The helper is a Node.js process of its own (detached), with the Node options of the daemon
+ * (--openssl-config, see above). It outlives the task run. PowerShell cannot be that helper:
+ * started detached it has no console and ends at once, and started attached it ends with
+ * the console of conhost. So the helper starts PowerShell only after the daemon has ended.
+ */
+export function restartSoon({ pid = process.pid, log = () => {}, spawnImpl = spawn } = {}) {
+  const fail = (err) => log(`restart: could not start the helper (${err?.message || err}); the task starts again within a minute`);
+  try {
+    const args = [...process.execArgv, '-e', RESTART_HELPER, String(pid), POWERSHELL(), encodeCommand(buildRestartScript({ pid }))];
+    const child = spawnImpl(process.execPath, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', fail);
+    child.unref();
+  } catch (err) {
+    fail(err);
+  }
 }
 
 export function removeFiles({ purge = false } = {}) {

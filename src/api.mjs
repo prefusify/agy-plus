@@ -96,7 +96,7 @@ export function refusal(req) {
  * @param {string} [options.catalogFile]  JSON file served as catalog.json.
  * @param {() => Promise<object>} options.getState
  * @param {() => object} options.getServerFlags
- * @param {{ setFlags: Function, setFeatures: Function, refreshPrices: Function, setEnabled: Function, setPageLanguage: Function, restartClient: Function }} options.actions
+ * @param {{ setFlags: Function, setFeatures: Function, setSkills: Function, refreshPrices: Function, setEnabled: Function, setPageLanguage: Function, setUpdateCheck: Function, checkUpdate: Function, installUpdate: Function, restartClient: Function }} options.actions
  * @param {(socket: object) => Promise<boolean>} options.peerCheck  Is the caller a program of our user?
  * @returns {(req, res, pathname: string) => Promise<void>} Answers a request below API_PREFIX.
  */
@@ -114,6 +114,9 @@ export function createApi({ catalogFile, getState, getServerFlags, actions, peer
     enabled: (body) => actions.setEnabled(body.enabled),
     'page-language': (body) => actions.setPageLanguage(body.language),
     'prices-refresh': () => actions.refreshPrices(),
+    'update-check': (body) => actions.setUpdateCheck(body.enabled),
+    'update-refresh': () => actions.checkUpdate(),
+    'update-install': () => actions.installUpdate(),
     'restart-client': () => actions.restartClient(),
   };
 
@@ -164,7 +167,9 @@ export function createApi({ catalogFile, getState, getServerFlags, actions, peer
       return;
     }
     const result = await change[name](body);
-    const status = result.ok ? 200 : result.error === 'busy' ? 409 : result.error === 'download-failed' ? 502 : 400;
+    // A download that failed is the fault of the other side, not of the request.
+    const FAILED_ELSEWHERE = ['download-failed', 'check-failed', 'update-download-failed'];
+    const status = result.ok ? 200 : result.error === 'busy' ? 409 : FAILED_ELSEWHERE.includes(result.error) ? 502 : result.error === 'update-failed' ? 500 : 400;
     sendJson(res, status, result);
   };
 }

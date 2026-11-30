@@ -97,7 +97,8 @@ export function createUiServer({
     const indicator = wantIndicator() === true;
     const prices = getPrices();
     const l10n = getL10n();
-    const settings = api ? { api: API_PREFIX } : null;
+    // The page knows the version it came with: after an update it tells that Antigravity needs a restart.
+    const settings = api ? { api: API_PREFIX, version: identity().version ?? null } : null;
     if (!settings && !indicator && prices === false && l10n === false) return readBundleFile(bundle, 'main.js');
     const version = (part) => (part ? part.version : part === null ? 'none' : 'off');
     const wanted = `${settings ? 1 : 0}:${indicator ? 1 : 0}:${version(prices)}:${version(l10n)}`;

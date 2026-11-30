@@ -211,3 +211,86 @@ export function titleRequest({ message = 'make the tests pass', prompt } = {}) {
     })
   );
 }
+
+/** One header block of a tar archive in the ustar format. */
+function tarHeader({ name, size, type, mode = 0o644, prefix = '' }) {
+  const block = Buffer.alloc(512);
+  block.write(name, 0, 100, 'utf8');
+  block.write(`${mode.toString(8).padStart(7, '0')}\0`, 100);
+  block.write('0000000\0', 108);
+  block.write('0000000\0', 116);
+  block.write(`${size.toString(8).padStart(11, '0')}\0`, 124);
+  block.write('00000000000\0', 136);
+  block.write('        ', 148);
+  block.write(type, 156);
+  block.write('ustar\0', 257);
+  block.write('00', 263);
+  block.write(prefix, 345, 155, 'utf8');
+  let sum = 0;
+  for (const byte of block) sum += byte;
+  block.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148);
+  return block;
+}
+
+/** The records of a pax header: "<length> <key>=<value>\n", the length counting itself. */
+function paxBody(records) {
+  return Buffer.from(
+    Object.entries(records)
+      .map(([key, value]) => {
+        const line = ` ${key}=${value}\n`;
+        let length = Buffer.byteLength(line) + 1;
+        while (String(length).length + Buffer.byteLength(line) !== length) length = String(length).length + Buffer.byteLength(line);
+        return `${length}${line}`;
+      })
+      .join('')
+  );
+}
+
+/**
+ * A .tar.gz the way GitHub makes them: a global pax header first, then the entries.
+ * entries: [{ name, data, type = '0', mode, long, prefix }]. `long` writes the name in a pax
+ * header; `prefix` splits it into the ustar prefix and name.
+ */
+export function makeTarGz(entries, { globalHeader = true } = {}) {
+  const blocks = [];
+  const pad = (buffer) => Buffer.concat([buffer, Buffer.alloc((512 - (buffer.length % 512)) % 512)]);
+  if (globalHeader) {
+    const body = paxBody({ comment: '0123456789abcdef0123456789abcdef01234567' });
+    blocks.push(tarHeader({ name: 'pax_global_header', size: body.length, type: 'g' }), pad(body));
+  }
+  for (const { name, data = '', type = '0', mode = 0o644, long = false, prefix = '' } of entries) {
+    const bytes = Buffer.from(data);
+    if (long) {
+      const body = paxBody({ path: name });
+      blocks.push(tarHeader({ name: 'PaxHeader', size: body.length, type: 'x' }), pad(body));
+    }
+    blocks.push(tarHeader({ name: long ? name.slice(0, 99) : name, size: bytes.length, type, mode, prefix }));
+    if (bytes.length > 0) blocks.push(pad(bytes));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return zlib.gzipSync(Buffer.concat(blocks));
+}
+
+/**
+ * The archive of the main branch of a made-up agy-plus `version`: the program parts, and
+ * files around them that an install does not copy. `pkg` goes into package.json.
+ */
+export function programArchive({ version, node = '>=18', loginItem = 1, name = 'agy-plus', top = 'agy-plus-main', files = {} }) {
+  // loginItem null: a package.json without agyPlus.
+  const pkg = { name, version, engines: { node }, ...(loginItem === null ? {} : { agyPlus: { loginItem } }) };
+  const all = {
+    'package.json': JSON.stringify(pkg),
+    'bin/agy-plus.mjs': `// agy-plus ${version}\n`,
+    'src/daemon.mjs': `export const made = '${version}';\n`,
+    'src/l10n/zh-CN.json': '{}',
+    LICENSE: 'MIT',
+    'README.md': `# agy-plus ${version}`,
+    'test/daemon.test.mjs': 'not a part of the program',
+    'assets/settings.png': 'png',
+    ...files,
+  };
+  return makeTarGz([
+    { name: `${top}/`, type: '5', mode: 0o755 },
+    ...Object.entries(all).map(([file, data]) => ({ name: `${top}/${file}`, data, mode: file.startsWith('bin/') ? 0o755 : 0o644 })),
+  ]);
+}

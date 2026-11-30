@@ -5,10 +5,25 @@ import net from 'node:net';
 import test from 'node:test';
 import { API_PREFIX } from '../src/api.mjs';
 import { files, loadConfig } from '../src/config.mjs';
-import { computePending, ping, startDaemon } from '../src/daemon.mjs';
+import { LOGIN_ITEM, VERSION, computePending, ping, startDaemon } from '../src/daemon.mjs';
 import { TITLE_NEW } from '../src/forward.mjs';
 import { BUILTIN_GUIDELINES_TEMPLATE, BUILTIN_SLASH_COMMANDS_TEMPLATE } from '../src/patch.mjs';
-import { close, fakeApp, fakeLanguageServer, fakePageScript, fakeRunner, freePorts, listen, request, sleep, tempHome, titleRequest, waitFor } from './helpers.mjs';
+import { updateCommand } from '../src/update.mjs';
+import {
+  close,
+  fakeApp,
+  fakeLanguageServer,
+  fakePageScript,
+  fakeRunner,
+  freePorts,
+  listen,
+  programArchive,
+  request,
+  sleep,
+  tempHome,
+  titleRequest,
+  waitFor,
+} from './helpers.mjs';
 
 /**
  * A fake Google: answers the two flag paths and one ordinary path. `flags` is its flag list.
@@ -115,7 +130,10 @@ async function setup(
   const l10nFile = `${home}/words.json`;
   fs.writeFileSync(l10nFile, JSON.stringify({ exact: { 'New Conversation': '新建对话' }, patterns: [] }));
   const builtinDir = `${home}/builtin`;
-  const ctx = { home, builtinDir, runner, client, logs, upstream, ports: { cloudcode, aicode, devui }, handles: [] };
+  // GitHub as the tests see it: package.json on the main branch, how often it was asked, and
+  // whether it answers.
+  const github = { version: VERSION, node: '>=18', loginItem: LOGIN_ITEM, asked: 0, fail: null };
+  const ctx = { home, builtinDir, runner, client, logs, upstream, github, ports: { cloudcode, aicode, devui }, handles: [] };
   ctx.start = async (extra = {}) => {
     // Every caller counts as a program of the user here. peer.test.mjs tests the real lookup.
     const handle = await startDaemon({
@@ -127,6 +145,11 @@ async function setup(
       l10nFile,
       builtinDir,
       peerCheck: async () => true,
+      fetchLatestVersion: async () => {
+        github.asked += 1;
+        if (github.fail) throw new Error(github.fail);
+        return { version: github.version, engines: { node: github.node }, agyPlus: { loginItem: github.loginItem } };
+      },
       ...extra,
     });
     if (handle.status === 'running') ctx.handles.push(handle);
@@ -605,6 +628,8 @@ test('without a page feature the script gets the settings page and nothing else'
   const script = await ctx.script();
   assert.ok(script.includes(SETTINGS_MARK));
   assert.ok(script.includes(`"api":"${API_PREFIX}"`));
+  // The page knows the version it came with, to tell when the daemon was updated after it.
+  assert.ok(script.includes(`"version":"${VERSION}"`));
   assert.ok(script.includes('contextUsageIndicator:void 0,'));
   const state = await ctx.handle.getState();
   assert.equal(state.page.wanted, true);
@@ -1282,4 +1307,229 @@ test('getBundle reads language_server.real when language_server is a wrapper scr
   const script = await ctx.script();
   assert.ok(script.includes(SETTINGS_MARK));
   assert.deepEqual((await ctx.handle.getState()).warnings, []);
+});
+
+// ---- a newer agy-plus -----------------------------------------------------------------------
+
+/** config.json with `change` on top of what the setup wrote. */
+function editConfig(change) {
+  fs.writeFileSync(files.config(), JSON.stringify({ ...JSON.parse(fs.readFileSync(files.config(), 'utf8')), ...change }));
+}
+
+test('a newer version on GitHub is found at the start and shown with the command for this system', async (t) => {
+  const ctx = await setupRunning(t, { start: false });
+  ctx.github.version = '99.0.0';
+  ctx.handle = await ctx.start();
+  const update = (await waitFor(async () => {
+    const state = await ctx.state();
+    return state.update.checkedAt ? state : null;
+  })).update;
+  assert.equal(ctx.github.asked, 1);
+  assert.equal(update.enabled, true);
+  assert.equal(update.current, VERSION);
+  assert.equal(update.latest, '99.0.0');
+  assert.equal(update.available, true);
+  assert.equal(update.command, updateCommand(process.platform));
+  const state = await ctx.state();
+  // A newer version is no warning, and it needs no restart of the client.
+  assert.deepEqual(state.warnings, []);
+  assert.equal(state.pendingRestart, false);
+  // The page reads the same thing.
+  assert.equal(parse(await ctx.get('state')).update.latest, '99.0.0');
+
+  // The answer is kept: a restart of the daemon within the day does not ask again.
+  await ctx.handle.stop();
+  ctx.handles.length = 0;
+  ctx.handle = await ctx.start();
+  assert.equal((await ctx.state()).update.available, true);
+  await sleep(60);
+  assert.equal(ctx.github.asked, 1);
+});
+
+test('the same version on GitHub is nothing to update', async (t) => {
+  const ctx = await setup(t);
+  const { update } = await waitFor(async () => {
+    const state = await ctx.handle.getState();
+    return state.update.checkedAt ? state : null;
+  });
+  assert.equal(update.latest, VERSION);
+  assert.equal(update.available, false);
+  assert.equal(update.error, null);
+});
+
+test('the daily check can be turned off, and a check by hand still runs', async (t) => {
+  const ctx = await setupRunning(t, { start: false });
+  // Off in the config file: nothing is asked at the start.
+  editConfig({ updateCheck: false });
+  ctx.handle = await ctx.start();
+  await sleep(60);
+  assert.equal(ctx.github.asked, 0);
+  let state = await ctx.state();
+  assert.equal(state.update.enabled, false);
+  assert.equal(state.update.checkedAt, null);
+  const changedAt = state.changedAt;
+
+  // A check by hand.
+  ctx.github.version = '99.0.0';
+  const res = await ctx.post('update-refresh', {});
+  assert.equal(res.status, 200);
+  assert.deepEqual(parse(res), { ok: true });
+  assert.equal(ctx.github.asked, 1);
+  state = await ctx.state();
+  assert.equal(state.update.available, true);
+  assert.equal(state.update.enabled, false);
+
+  // Turned on from the page: kept in the config, at once and without a restart. The answer
+  // of the check by hand is new, so nothing is asked yet.
+  assert.equal((await ctx.post('update-check', { enabled: true })).status, 200);
+  assert.equal(loadConfig().updateCheck, true);
+  state = await ctx.state();
+  assert.equal(state.update.enabled, true);
+  assert.equal(state.changedAt, changedAt);
+  assert.equal(state.pendingRestart, false);
+  await sleep(60);
+  assert.equal(ctx.github.asked, 1);
+
+  // Off again; values that are not a yes or a no are refused.
+  assert.equal((await ctx.post('update-check', { enabled: false })).status, 200);
+  for (const body of [{}, { enabled: 'no' }, { enabled: null }, { enabled: 1 }]) {
+    assert.equal((await ctx.post('update-check', body)).status, 400, JSON.stringify(body));
+  }
+  assert.equal(loadConfig().updateCheck, false);
+});
+
+test('the daily check turned on in config.json by hand asks at once', async (t) => {
+  const ctx = await setup(t, { start: false });
+  editConfig({ updateCheck: false });
+  ctx.handle = await ctx.start();
+  await sleep(60);
+  assert.equal(ctx.github.asked, 0);
+  editConfig({ updateCheck: true });
+  const future = new Date(Date.now() + 5000);
+  fs.utimesSync(files.config(), future, future);
+  await waitFor(() => ctx.github.asked === 1);
+  assert.ok(ctx.logs.includes('update check: turned on in config.json'));
+});
+
+test('a check that fails is in the state, and the page is told why', async (t) => {
+  const ctx = await setup(t, { start: false });
+  ctx.github.fail = 'offline';
+  ctx.handle = await ctx.start();
+  const { update } = await waitFor(async () => {
+    const state = await ctx.handle.getState();
+    return state.update.error ? state : null;
+  });
+  assert.equal(update.error, 'offline');
+  assert.equal(update.available, false);
+  assert.deepEqual((await ctx.handle.getState()).warnings, []);
+
+  const res = await ctx.post('update-refresh', {});
+  assert.equal(res.status, 502);
+  assert.deepEqual(parse(res), { ok: false, error: 'check-failed', detail: 'offline' });
+
+  ctx.github.fail = null;
+  assert.equal((await ctx.post('update-refresh', {})).status, 200);
+  const after = (await ctx.handle.getState()).update;
+  assert.equal(after.error, null);
+  assert.ok(after.checkedAt);
+});
+
+// ---- the update button ----------------------------------------------------------------------
+
+/** An installed agy-plus in <home>/app. A daemon that runs from there can update it. */
+function fakeInstall(home) {
+  const app = `${home}/app`;
+  fs.mkdirSync(`${app}/src`, { recursive: true });
+  fs.mkdirSync(`${app}/bin`, { recursive: true });
+  fs.writeFileSync(`${app}/package.json`, JSON.stringify({ name: 'agy-plus', version: VERSION }));
+  fs.writeFileSync(`${app}/src/daemon.mjs`, 'old');
+  fs.writeFileSync(`${app}/bin/agy-plus.mjs`, 'old');
+  return app;
+}
+
+test('the update button puts the new version in place, answers, and then stops for the login item to start it again', async (t) => {
+  const ctx = await setupRunning(t, { start: false });
+  const app = fakeInstall(ctx.home);
+  ctx.github.version = '99.0.0';
+  const fatal = [];
+  let release;
+  ctx.handle = await ctx.start({
+    programRoot: app,
+    downloadUpdate: () => new Promise((resolve) => (release = () => resolve(programArchive({ version: '99.0.0', loginItem: LOGIN_ITEM })))),
+    onFatal: (reason) => fatal.push(reason),
+    restartDelayMs: 20,
+  });
+  const { update } = await waitFor(async () => {
+    const state = await ctx.state();
+    return state.update.checkedAt ? state : null;
+  });
+  assert.deepEqual([update.available, update.installable, update.needs, update.installing], [true, true, null, false]);
+
+  const pending = ctx.post('update-install', {});
+  await waitFor(() => release);
+  assert.equal((await ctx.state()).update.installing, true);
+  // A second click meanwhile is refused.
+  assert.equal((await ctx.post('update-install', {})).status, 409);
+  release();
+  const res = await pending;
+  assert.equal(res.status, 200);
+  assert.deepEqual(parse(res), { ok: true, version: '99.0.0' });
+  assert.equal(fs.readFileSync(`${app}/src/daemon.mjs`, 'utf8'), "export const made = '99.0.0';\n");
+
+  // Then the daemon stops: the variables are cleared, the ports are free, and the exit is one
+  // that the login item answers with a new start.
+  await waitFor(() => fatal.length === 1);
+  assert.deepEqual(fatal, ['updated']);
+  assert.deepEqual(ctx.runner.vars, {});
+  assert.equal(await ping(ctx.ports.devui), null);
+  assert.ok(ctx.logs.includes('update: stopping, so that the login item starts 99.0.0'));
+});
+
+test('an update that only the installers can do changes nothing, and the daemon goes on', async (t) => {
+  const ctx = await setup(t, { start: false });
+  const app = fakeInstall(ctx.home);
+  ctx.github.version = '99.0.0';
+  ctx.github.loginItem = (LOGIN_ITEM ?? 0) + 1;
+  const fatal = [];
+  ctx.handle = await ctx.start({
+    programRoot: app,
+    downloadUpdate: async () => programArchive({ version: '99.0.0', loginItem: ctx.github.loginItem }),
+    onFatal: (reason) => fatal.push(reason),
+    restartDelayMs: 20,
+  });
+  const { update } = await waitFor(async () => {
+    const state = await ctx.handle.getState();
+    return state.update.checkedAt ? state : null;
+  });
+  // The page offers the command, and says why.
+  assert.deepEqual([update.available, update.installable, update.needs], [true, false, 'login-item']);
+  // The button is refused also when it is asked for anyway.
+  const res = await ctx.post('update-install', {});
+  assert.equal(res.status, 400);
+  assert.deepEqual(parse(res), { ok: false, error: 'update-needs-installer', detail: 'login-item' });
+  assert.equal(fs.readFileSync(`${app}/src/daemon.mjs`, 'utf8'), 'old');
+  await sleep(60);
+  assert.deepEqual(fatal, []);
+  assert.ok(await ping(ctx.ports.devui));
+});
+
+test('a daemon started from a clone offers only the command', async (t) => {
+  const ctx = await setup(t, { start: false });
+  ctx.github.version = '99.0.0';
+  let downloads = 0;
+  ctx.handle = await ctx.start({
+    downloadUpdate: async () => {
+      downloads += 1;
+      return programArchive({ version: '99.0.0' });
+    },
+  });
+  const { update } = await waitFor(async () => {
+    const state = await ctx.handle.getState();
+    return state.update.checkedAt ? state : null;
+  });
+  assert.deepEqual([update.available, update.installable, update.needs], [true, false, null]);
+  const res = await ctx.post('update-install', {});
+  assert.equal(res.status, 400);
+  assert.deepEqual(parse(res), { ok: false, error: 'update-needs-installer', detail: 'not-installed' });
+  assert.equal(downloads, 0);
 });

@@ -9,7 +9,7 @@ import { close, listen, request } from './helpers.mjs';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const JSON_TYPE = { 'content-type': 'application/json' };
 
-async function setup(t, { failDownload = false, peerCheck, catalogFile = path.join(ROOT, 'src', 'catalog.json') } = {}) {
+async function setup(t, { failDownload = false, failCheck = false, installResult = { ok: true, version: '9.9.9' }, peerCheck, catalogFile = path.join(ROOT, 'src', 'catalog.json') } = {}) {
   const calls = [];
   const checked = [];
   const api = createApi({
@@ -44,6 +44,18 @@ async function setup(t, { failDownload = false, peerCheck, catalogFile = path.jo
       setEnabled: async (enabled) => {
         calls.push(['setEnabled', enabled]);
         return { ok: true };
+      },
+      setUpdateCheck: async (enabled) => {
+        calls.push(['setUpdateCheck', enabled]);
+        return { ok: true };
+      },
+      checkUpdate: async () => {
+        calls.push(['checkUpdate']);
+        return failCheck ? { ok: false, error: 'check-failed', detail: 'offline' } : { ok: true };
+      },
+      installUpdate: async () => {
+        calls.push(['installUpdate']);
+        return installResult;
       },
       restartClient: async () => {
         calls.push(['restartClient']);
@@ -192,6 +204,11 @@ test('each change calls its action, and a refusal comes back with its own status
   assert.equal((await post('skills.json', { changes: { antigravity_guide: false } })).status, 200);
   assert.equal((await post('enabled.json', { enabled: false })).status, 200);
   assert.equal((await post('prices-refresh.json', {})).status, 200);
+  assert.equal((await post('update-check.json', { enabled: false })).status, 200);
+  assert.equal((await post('update-refresh.json', {})).status, 200);
+  const installed = await post('update-install.json', {});
+  assert.equal(installed.status, 200);
+  assert.deepEqual(parse(installed), { ok: true, version: '9.9.9' });
   const restart = await post('restart-client.json', {});
   assert.equal(restart.status, 200);
   assert.deepEqual(parse(restart), { ok: true });
@@ -204,6 +221,9 @@ test('each change calls its action, and a refusal comes back with its own status
     ['setSkills', { antigravity_guide: false }],
     ['setEnabled', false],
     ['refreshPrices'],
+    ['setUpdateCheck', false],
+    ['checkUpdate'],
+    ['installUpdate'],
     ['restartClient'],
   ]);
 });
@@ -213,6 +233,28 @@ test('a download of the price list that fails is told to the page', async (t) =>
   const res = await post('prices-refresh.json', {});
   assert.equal(res.status, 502);
   assert.deepEqual(parse(res), { ok: false, error: 'download-failed', detail: 'offline' });
+});
+
+test('a check for a newer version that fails is told to the page', async (t) => {
+  const { post } = await setup(t, { failCheck: true });
+  const res = await post('update-refresh.json', {});
+  assert.equal(res.status, 502);
+  assert.deepEqual(parse(res), { ok: false, error: 'check-failed', detail: 'offline' });
+});
+
+test('an update that fails comes back with a status that says whose fault it is', async (t) => {
+  for (const [result, status] of [
+    [{ ok: false, error: 'update-download-failed', detail: 'offline' }, 502],
+    [{ ok: false, error: 'update-failed', detail: 'EPERM' }, 500],
+    [{ ok: false, error: 'busy' }, 409],
+    [{ ok: false, error: 'update-needs-installer', detail: 'node' }, 400],
+    [{ ok: false, error: 'update-not-newer', detail: '0.4.0' }, 400],
+  ]) {
+    const { post } = await setup(t, { installResult: result });
+    const res = await post('update-install.json', {});
+    assert.equal(res.status, status, result.error);
+    assert.deepEqual(parse(res), result);
+  }
 });
 
 test('refusal: the reasons, in the order they are looked at', () => {

@@ -482,6 +482,212 @@ test('a mistake while the page is drawn leaves a short note, not a broken window
   assert.match(textOf(draw(boundary.render())), /This page failed|这一页出错了/);
 });
 
+// ---- a newer agy-plus ------------------------------------------------------------------------
+
+const MAC_COMMAND = 'curl -fsSL https://raw.githubusercontent.com/prefusify/agy-plus/main/install.sh | bash';
+const UPDATE = {
+  enabled: true,
+  current: '0.4.0',
+  latest: '0.4.1',
+  available: true,
+  checkedAt: Date.UTC(2026, 10, 29, 8, 5),
+  checking: false,
+  error: null,
+  errorAt: null,
+  platform: 'darwin',
+  command: MAC_COMMAND,
+  changelog: 'https://github.com/prefusify/agy-plus/blob/main/CHANGELOG.md',
+};
+const withUpdate = (change = {}, state = {}) => makeState({ version: '0.4.0', update: { ...UPDATE, ...change }, ...state });
+const buttonNamed = (tree, name) => buttons(tree).find((node) => textOf([node]) === name);
+
+/** Stand-ins for what the page window has; each is put back after the test. */
+function fakeGlobal(t, name, value) {
+  const before = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  t.after(() => {
+    if (before) Object.defineProperty(globalThis, name, before);
+    else delete globalThis[name];
+  });
+}
+
+test('a newer version is shown at the top, with its command, a copy button and what is new', () => {
+  const tree = shown(withUpdate());
+  assert.deepEqual(notices(tree), [
+    `agy-plus 有新版本 0.4.1（当前是 0.4.0）。在「终端」里运行下面这条命令即可更新，正在生成的回复会中断；更新后重启 Antigravity。${MAC_COMMAND}复制命令更新内容`,
+  ]);
+  // The command stands on a line of its own, to be read and selected as it is.
+  const code = all(tree, (node) => node.tag === 'code');
+  assert.equal(code.length, 1);
+  assert.equal(textOf(code), MAC_COMMAND);
+  assert.equal(code[0].props.style.userSelect, 'all');
+  // What is new is a link that opens a window of its own.
+  const links = all(tree, (node) => node.tag === 'a');
+  assert.equal(links.length, 1);
+  assert.deepEqual([links[0].props.href, links[0].props.target, links[0].props.rel], [UPDATE.changelog, '_blank', 'noopener noreferrer']);
+  // The row of agy-plus points there, next to its version and a button to look again.
+  assert.match(textOf(tree), /有新版本 0\.4\.1，更新方法见本页顶部。/);
+  assert.ok(buttonNamed(tree, '检查更新'));
+  // The switch of the daily look comes last.
+  const last = switches(tree).at(-1);
+  assert.deepEqual([last.props['aria-label'], last.props['aria-checked']], ['自动检查更新', true]);
+
+  // On Windows the command is the one for PowerShell.
+  const windows = shown(withUpdate({ platform: 'win32', command: 'irm https://raw.githubusercontent.com/prefusify/agy-plus/main/install.ps1 | iex' }));
+  assert.match(notices(windows)[0], /在 PowerShell 里运行下面这条命令/);
+  assert.match(notices(windows)[0], /install\.ps1 \| iex/);
+  // A newer version that is known is shown also while the daily look is off.
+  assert.equal(notices(shown(withUpdate({ enabled: false }))).length, 1);
+});
+
+test('the row of agy-plus says what the last look found', () => {
+  const line = (change) => textOf(shown(withUpdate({ available: false, ...change })));
+  // Nothing newer: no line at the top.
+  assert.deepEqual(notices(shown(withUpdate({ latest: '0.4.0', available: false }))), []);
+  assert.match(line({ latest: '0.4.0' }), /已是最新版本（11月\d+日 \d\d:\d\d 检查）。/);
+  assert.match(line({ latest: null, checkedAt: null }), /还没有检查过新版本。/);
+  assert.match(line({ error: 'fetch failed (ENOTFOUND)' }), /检查新版本失败（fetch failed \(ENOTFOUND\)），一小时后自动再试。/);
+  // Off, nothing is tried again by itself.
+  assert.match(line({ enabled: false, error: 'offline' }), /检查新版本失败（offline）。/);
+  assert.doesNotMatch(line({ enabled: false, error: 'offline' }), /一小时后/);
+  // While a look runs, its button waits.
+  const checking = shown(withUpdate({ available: false, checking: true }));
+  assert.match(textOf(checking), /正在检查新版本…/);
+  assert.equal(buttonNamed(checking, '正在检查…').props.disabled, true);
+  // A daemon that says nothing about updates gets neither the button nor the switch.
+  const none = shown(makeState());
+  assert.equal(buttonNamed(none, '检查更新'), undefined);
+  assert.equal(switches(none).some((node) => node.props['aria-label'] === '自动检查更新'), false);
+  // While the client restarts, there is nothing to click here either.
+  const restarting = shown(withUpdate({}, { restarting: true }));
+  assert.ok(buttons(restarting).every((node) => node.props.disabled === true));
+});
+
+test('the switch and the button of the update check send their changes, and a failed look is told', async (t) => {
+  const sent = [];
+  fakeGlobal(t, 'fetch', async (url, init) => {
+    sent.push([url, init.method, init.body]);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  });
+  const tree = shown(withUpdate());
+  switches(tree).at(-1).props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent[0], ['/__agy_plus/update-check.json', 'POST', '{"enabled":false}']);
+  buttonNamed(tree, '检查更新').props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent.find(([url]) => url.includes('update-refresh')), ['/__agy_plus/update-refresh.json', 'POST', '{}']);
+
+  const refused = shown(withUpdate({ available: false }), [undefined, { kind: 'failed', data: { ok: false, error: 'check-failed', detail: 'offline' } }]);
+  assert.deepEqual(notices(refused), ['检查更新失败：offline']);
+});
+
+test('the copy button copies the command, and selects it when the page may not use the clipboard', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const copied = [];
+  const nav = { language: 'zh-CN', clipboard: { writeText: async (text) => copied.push(text) } };
+  fakeGlobal(t, 'navigator', nav);
+  buttonNamed(shown(withUpdate()), '复制命令').props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(copied, [MAC_COMMAND]);
+  // Copied a moment ago: the button says so.
+  assert.ok(buttonNamed(shown(withUpdate(), [undefined, undefined, undefined, undefined, true]), '已复制'));
+
+  // The clipboard is refused: the line of the command is selected and copied the old way.
+  const selected = [];
+  const commands = [];
+  nav.clipboard = { writeText: async () => Promise.reject(new Error('denied')) };
+  fakeGlobal(t, 'window', { getSelection: () => ({ selectAllChildren: (node) => selected.push(node) }) });
+  fakeGlobal(t, 'document', { execCommand: (name) => commands.push(name) > 0 });
+  buttonNamed(shown(withUpdate()), '复制命令').props.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(selected.length, 1);
+  assert.deepEqual(commands, ['copy']);
+});
+
+// ---- the update button ------------------------------------------------------------------------
+
+const installable = (change = {}, state = {}) => withUpdate({ installable: true, needs: null, installing: false, ...change }, state);
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/** The page as the daemon of `version` made it, with the states of its hooks. */
+function pageOf(version, states) {
+  const React = fakeReact(states);
+  const Page = settingsPageFactory(React, { ...OPTIONS, version });
+  return draw(React.createElement(Page, { active: true }));
+}
+
+test('where the button can install the newer version it comes first, and it asks before it acts', async (t) => {
+  const sent = [];
+  fakeGlobal(t, 'fetch', async (url, init) => {
+    sent.push([url, init.method, init.body]);
+    return { ok: true, status: 200, json: async () => ({ ok: true, version: '0.4.1' }) };
+  });
+  let tree = shown(installable());
+  assert.deepEqual(notices(tree), [
+    `agy-plus 有新版本 0.4.1（当前是 0.4.0）。点「立即更新」，agy-plus 会自己下载并换上新版，正在生成的回复会中断；也可以在「终端」里运行下面这条命令。${MAC_COMMAND}立即更新复制命令更新内容`,
+  ]);
+  assert.match(buttonNamed(tree, '立即更新').props.className, /bg-primary/);
+  assert.doesNotMatch(buttonNamed(tree, '复制命令').props.className, /bg-primary/);
+  buttonNamed(tree, '立即更新').props.onClick();
+  await tick();
+  assert.deepEqual(sent, []);
+
+  tree = shown(installable(), [undefined, undefined, 'install']);
+  assert.deepEqual(notices(tree), [`更新会下载新版并重启 agy-plus 的常驻进程，正在生成的回复会中断。${MAC_COMMAND}更新取消`]);
+  buttonNamed(tree, '更新').props.onClick();
+  await tick();
+  assert.deepEqual(sent[0], ['/__agy_plus/update-install.json', 'POST', '{}']);
+});
+
+test('while the update runs and the daemon restarts, the page says so', () => {
+  // Started here, or in another window (the daemon says so).
+  for (const tree of [shown(installable(), [undefined, undefined, undefined, undefined, undefined, 'running']), shown(installable({ installing: true }))]) {
+    assert.deepEqual(notices(tree), [`正在下载并换上新版…${MAC_COMMAND}正在更新…复制命令更新内容`]);
+    assert.equal(buttonNamed(tree, '正在更新…').props.disabled, true);
+    assert.equal(buttonNamed(tree, '检查更新').props.disabled, true);
+  }
+  // The daemon cannot be reached while it restarts with the new version.
+  const restarting = shown(installable(), [{ kind: 'offline' }, undefined, undefined, undefined, undefined, 'restarting']);
+  assert.deepEqual(notices(restarting), ['agy-plus 正在用新版重启。如果一分钟后这里还连不上，请运行安装命令重新安装。']);
+  // Without an update just made, a daemon out of reach is the usual failure.
+  assert.match(notices(shown(installable(), [{ kind: 'offline' }]))[0], /连不上 agy-plus 的常驻进程/);
+  // While the client restarts, nothing here can be clicked.
+  assert.ok(buttons(shown(installable({}, { restarting: true }))).every((node) => node.props.disabled === true));
+});
+
+test('a version that only the installers can bring offers the command, and says why', () => {
+  for (const [needs, why] of [
+    ['node', '这个版本需要更新的 Node.js，只能用这条命令更新。'],
+    ['login-item', '这个版本改了开机启动的设置，只能用这条命令更新。'],
+  ]) {
+    const tree = shown(withUpdate({ installable: false, needs }));
+    assert.ok(notices(tree)[0].startsWith(`agy-plus 有新版本 0.4.1（当前是 0.4.0）。在「终端」里运行下面这条命令即可更新，正在生成的回复会中断；更新后重启 Antigravity。${why}`), needs);
+    assert.equal(buttonNamed(tree, '立即更新'), undefined);
+    assert.match(buttonNamed(tree, '复制命令').props.className, /bg-primary/);
+  }
+});
+
+test('a page older than its daemon asks for a restart of Antigravity', () => {
+  const data = { state: makeState({ version: '0.4.1' }), server: SERVER, catalog: CATALOG };
+  assert.deepEqual(notices(pageOf('0.4.0', [data])), ['agy-plus 已更新到 0.4.1。重启 Antigravity 后，设置页和界面改动才会换成新版。重启 Antigravity']);
+  assert.deepEqual(notices(pageOf('0.4.0', [data, undefined, undefined, 'restart:updated'])), ['这会退出并重新打开 Antigravity，正在运行的任务会中断。重启取消']);
+  // The same version, or a page that does not know its version: nothing to say.
+  assert.deepEqual(notices(pageOf('0.4.1', [data])), []);
+  assert.deepEqual(notices(shown(makeState({ version: '0.4.1' }))), []);
+});
+
+test('an update that fails is told in words', () => {
+  for (const [error, text] of [
+    ['update-download-failed', '下载新版失败：offline'],
+    ['update-bad-archive', '下载到的文件不能用，没有换上新版：offline'],
+    ['update-not-newer', 'GitHub 上没有比现在更新的版本（offline）。'],
+    ['update-needs-installer', '这个版本只能用安装命令更新，命令见本页顶部。'],
+    ['update-failed', '换上新版失败，仍在用原来的版本：offline'],
+  ]) {
+    assert.deepEqual(notices(shown(makeState(), [undefined, { kind: 'failed', data: { ok: false, error, detail: 'offline' } }])), [text], error);
+  }
+});
+
 // ---- the changes to the page script ---------------------------------------------------------
 
 /** A script with the shapes of the real one, and a React that keeps what it is asked to make. */

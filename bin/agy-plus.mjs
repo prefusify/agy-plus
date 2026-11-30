@@ -166,9 +166,13 @@ async function cmdDaemon() {
     await sleep(30_000);
     process.exit(1);
   };
+  // Everything the daemon may need later is loaded now: after an update from the settings
+  // page the files on disk are the ones of the new version.
+  let loginItem = null;
   try {
     daemon = await import('../src/daemon.mjs');
     const config = await import('../src/config.mjs');
+    if (SUPPORTED) loginItem = await import('../src/loginitem.mjs');
     config.ensureDataDir();
     log = makeLogger(config.files.log());
   } catch (err) {
@@ -182,8 +186,10 @@ async function cmdDaemon() {
   try {
     handle = await daemon.startDaemon({
       log,
+      // An exit that is not a success: the login item starts the daemon again.
       onFatal: (reason) => {
         log(`stopping: ${reason}`);
+        if (reason === 'updated') loginItem?.restartSoon({ log });
         process.exit(75);
       },
     });
@@ -352,6 +358,18 @@ async function cmdStatus() {
     console.log('could not read the state from the daemon');
     if (await outsideDesktop()) console.log('(it answers only programs in your desktop session; this one runs over SSH or as a service)');
     return;
+  }
+  const update = state.update;
+  if (update) {
+    const auto = update.enabled ? '' : ' (the daily check is off)';
+    if (update.available) {
+      const button = update.installable ? 'Click "Update now" in Settings > AGY Plus, or run' : 'To update, run';
+      console.log(`updates:        agy-plus ${update.latest} is available. ${button} the install command again:`);
+      console.log(`                  ${update.command}`);
+    } else if (update.checking) console.log('updates:        checking now');
+    else if (update.error) console.log(`updates:        the last check failed: ${update.error}${auto}`);
+    else if (update.checkedAt) console.log(`updates:        up to date, checked ${new Date(update.checkedAt).toLocaleString()}${auto}`);
+    else console.log(`updates:        not checked yet${auto}`);
   }
   const client = !state.app.installed
     ? `not found at ${state.app.path}`

@@ -667,7 +667,7 @@ function patchIndicator(source) {
  * @param {boolean} [options.indicator=true] Add the context usage indicator.
  * @param {object|null} [options.prices=null] Fill in the costs from this price table.
  * @param {object|null} [options.l10n=null]   Show the page in Chinese with this word list.
- * @param {{ api: string }|null} [options.settings=null] Add the page of agy-plus to the settings.
+ * @param {{ api: string, version?: string|null }|null} [options.settings=null] Add the page of agy-plus to the settings.
  * @param {boolean} [options.check=true]     Parse the result before it is returned.
  * @returns {{ ok: boolean, source: string, reason?: string, names?: object, parts: object }}
  *          `ok` is true when every change that was asked for was made. `parts` says for each
