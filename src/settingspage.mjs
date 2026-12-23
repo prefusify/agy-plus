@@ -868,7 +868,7 @@ export function settingsPageFactory(React, options) {
       );
     });
 
-    const lastRewrite = ['aicode', 'cloudcode'].map((name) => state.lastInjection && state.lastInjection[name]).filter(Boolean)[0];
+    const lastRewrite = Object.values(state.lastInjection || {}).sort((a, b) => b.at - a.at)[0];
     const by = (state.traffic && state.traffic.byClient) || {};
     const others = (by.cli || 0) + (by.other || 0);
     const client = state.client || {};

@@ -17,6 +17,15 @@ export const VALUE_KEYS = Object.freeze([
   'int32ListValue',
 ]);
 
+/**
+ * Sent along with the overrides, in every flag response. The client can read its flags from
+ * two hosts, and the server moves it from cloudcode (listExperiments) to aicode (fetchConfig)
+ * with the first flag. Requests to aicode do not go through us (see oldEnv in env.mjs), so the
+ * client has to stay with cloudcode, or the overrides would be gone a second after its start.
+ * With the second flag it would also ask aicode each time, and report every difference.
+ */
+export const FLAG_SOURCE = Object.freeze({ 'use-aicode-mendel': false, 'shadow-call-aicode-mendel': false });
+
 const NAME_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
 export function isValidFlagName(name) {

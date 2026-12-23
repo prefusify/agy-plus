@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { parsePsLine, envFromPs } from '../src/client.mjs';
+import { parsePsLine, envFromPs, openEnv } from '../src/client.mjs';
 import path from 'node:path';
 import { DEFAULT_CONFIG, FEATURE_NAMES, dataDir, files, loadConfig, normalizeConfig, readConfig, removeObsoleteFiles, saveConfig } from '../src/config.mjs';
-import { allOurEnv, applyEnv, clearEnv, ourEnv, ourUiEnv, readEnv } from '../src/env.mjs';
+import { allOurEnv, applyEnv, clearEnv, oldEnv, ourEnv, ourUiEnv, readEnv } from '../src/env.mjs';
 import { buildPlist, copyProgram, installedRoot } from '../src/launchd.mjs';
 import { fakeRunner, tempHome } from './helpers.mjs';
 
@@ -143,13 +143,13 @@ test('the program is copied into the data directory, and a new copy replaces the
   assert.deepEqual(fs.readdirSync(dataDir()), ['app']);
 });
 
-const DESIRED = ourEnv({ cloudcode: 47931, aicode: 47932 });
+/** Two variables that are set and cleared together. */
+const DESIRED = { CLOUD_CODE_URL: 'http://127.0.0.1:47931', AICODE_ENDPOINT_URL: 'http://127.0.0.1:47932' };
 
-test('ourEnv names the two forwarder variables, ourUiEnv the one for the page files', () => {
-  assert.deepEqual(DESIRED, {
-    CLOUD_CODE_URL: 'http://127.0.0.1:47931',
-    AICODE_ENDPOINT_URL: 'http://127.0.0.1:47932',
-  });
+test('ourEnv names the forwarder variable, ourUiEnv the one for the page files, oldEnv the one that is only cleared', () => {
+  assert.deepEqual(ourEnv(DEFAULT_CONFIG.ports), { CLOUD_CODE_URL: 'http://127.0.0.1:47931' });
+  // The client connects dictation and voice mode with TLS to the host in this variable.
+  assert.deepEqual(oldEnv(DEFAULT_CONFIG.ports), { AICODE_ENDPOINT_URL: 'http://127.0.0.1:47932' });
   // Scheme, host and port only: the language server does not start with a path in this address.
   assert.deepEqual(ourUiEnv(DEFAULT_CONFIG.ports), { AGY_DEV_UI_URL: 'http://127.0.0.1:47933' });
   assert.deepEqual(allOurEnv(DEFAULT_CONFIG.ports), { ...DESIRED, AGY_DEV_UI_URL: 'http://127.0.0.1:47933' });
@@ -243,6 +243,12 @@ test('ps output is parsed', () => {
   const env = '/path/language_server --flag HOME=/Users/x CLOUD_CODE_URL=http://127.0.0.1:47931 XCLOUD_CODE_URL=nope';
   assert.equal(envFromPs(env, 'CLOUD_CODE_URL'), 'http://127.0.0.1:47931');
   assert.equal(envFromPs(env, 'AICODE_ENDPOINT_URL'), '');
+});
+
+test('a client that we start does not get old values of our variables from the terminal we run in', () => {
+  const base = { ...DESIRED, AGY_DEV_UI_URL: 'http://127.0.0.1:47933', PATH: '/usr/bin' };
+  assert.deepEqual(openEnv(base), { PATH: '/usr/bin' });
+  assert.equal(base.CLOUD_CODE_URL, DESIRED.CLOUD_CODE_URL);
 });
 
 test('the login item definition is valid and escapes its strings', (t) => {

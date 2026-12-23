@@ -1,5 +1,5 @@
-// The environment variables that point Antigravity at this program: two for the local
-// forwarders, and one more for the page files, which hold the settings page of agy-plus.
+// The environment variables that point Antigravity at this program: one for the forwarder of
+// its cloud requests, and one for the page files, which hold the settings page of agy-plus.
 //
 // They live in the login session, so every app started afterwards inherits them:
 //   - macOS: launchctl setenv. The values are gone after a restart of the computer.
@@ -18,12 +18,18 @@ import { powershell, psQuote, system32 } from './winshell.mjs';
 
 export const ENV_NAMES = Object.freeze({ cloudcode: 'CLOUD_CODE_URL', aicode: 'AICODE_ENDPOINT_URL', devui: 'AGY_DEV_UI_URL' });
 
-/** The two variables for the forwarders, { CLOUD_CODE_URL: 'http://127.0.0.1:47931', ... }. */
+/** The variable for the forwarder, { CLOUD_CODE_URL: 'http://127.0.0.1:47931' }. */
 export function ourEnv(ports) {
-  return {
-    [ENV_NAMES.cloudcode]: `http://127.0.0.1:${ports.cloudcode}`,
-    [ENV_NAMES.aicode]: `http://127.0.0.1:${ports.aicode}`,
-  };
+  return { [ENV_NAMES.cloudcode]: `http://127.0.0.1:${ports.cloudcode}` };
+}
+
+/**
+ * The variable that agy-plus set up to 0.7.0. It is only cleared now, never set: the client
+ * takes the host for dictation and voice mode from it too, and always speaks TLS to that
+ * host, also when the address says http. A plain HTTP port of ours cannot answer that.
+ */
+export function oldEnv(ports) {
+  return { [ENV_NAMES.aicode]: `http://127.0.0.1:${ports.aicode}` };
 }
 
 /** The variable that makes the client take its page files from us. Set while those files can be served. */
@@ -31,9 +37,9 @@ export function ourUiEnv(ports) {
   return { [ENV_NAMES.devui]: `http://127.0.0.1:${ports.devui}` };
 }
 
-/** Every variable this installation can set. */
+/** Every variable that this or an earlier version of agy-plus can have set. */
 export function allOurEnv(ports) {
-  return { ...ourEnv(ports), ...ourUiEnv(ports) };
+  return { ...ourEnv(ports), ...oldEnv(ports), ...ourUiEnv(ports) };
 }
 
 /** Reads and writes the login-session environment of this system. Replaced by a fake in the tests. */
@@ -127,8 +133,7 @@ export async function applyEnv(runner, desired) {
   const results = {};
   const conflicts = {};
   const current = await readEnv(runner, desired);
-  // Check every variable first: of the two forwarder variables, setting one and not the
-  // other would split the traffic.
+  // Check every variable first: they are set together or not at all.
   for (const [name, { value, ours }] of Object.entries(current)) {
     if (value && !ours) conflicts[name] = value;
   }

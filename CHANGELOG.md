@@ -2,6 +2,13 @@
 
 这里记录 agy-plus（原名 agy-flags）每个版本中使用者能感受到的变化。日期是提交日期。
 
+## 0.7.1（2026-12-23）
+
+### 修复
+
+- **听写和语音模式连不上**（「Voice dictation lost connection」「无法连接」）：客户端会从环境变量 `AICODE_ENDPOINT_URL` 里取听写和语音模式的服务器地址，并且总是用加密连接去连。agy-plus 把这个变量指向自己的 47932 端口，而这个端口只支持不加密的 HTTP，连接一建立就断开。现在 agy-plus 不再设置这个变量，听写和语音模式直接连接 Google，不经过 agy-plus；你打开的功能不受影响。更新后要重启一次 Antigravity 才生效。
+- **macOS 上在旧终端里运行 `agy-plus uninstall --restart-client`，重启后的 Antigravity 连不上服务器**：重启时会把终端里的旧环境变量传给 Antigravity。现在不再传。
+
 ## 0.7.0（2026-12-23）
 
 适配 Antigravity 2.43.0。精选功能在 Windows 上的 Antigravity 2.43.0 里重新核对过。

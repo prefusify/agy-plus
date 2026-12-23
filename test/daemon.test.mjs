@@ -172,17 +172,20 @@ async function setup(
   return ctx;
 }
 
-/** The two variables of the forwarders, the variable of the page files, and all three. */
-const ours = (ports) => ({
-  CLOUD_CODE_URL: `http://127.0.0.1:${ports.cloudcode}`,
-  AICODE_ENDPOINT_URL: `http://127.0.0.1:${ports.aicode}`,
-});
+/** The variable of the forwarder, the variable of the page files, and both. */
+const ours = (ports) => ({ CLOUD_CODE_URL: `http://127.0.0.1:${ports.cloudcode}` });
 const pageVar = (ports) => ({ AGY_DEV_UI_URL: `http://127.0.0.1:${ports.devui}` });
 const all = (ports) => ({ ...ours(ports), ...pageVar(ports) });
 
 /** The mark of the settings page in a page script. */
 const SETTINGS_MARK = '{screen:"AGY Plus"}';
 const PART_OK = { ok: true, reason: null };
+
+/** What keeps the client reading its flags from cloudcode, as it stands in a flag response. */
+const FLAG_SOURCE_ENTRIES = [
+  { name: 'use-aicode-mendel', boolValue: false },
+  { name: 'shadow-call-aicode-mendel', boolValue: false },
+];
 
 const parse = (res) => JSON.parse(res.body.toString('utf8'));
 
@@ -198,14 +201,14 @@ test('the variables are set only after every listener is up', async (t) => {
   };
   const ctx = await setup(t, { runner });
   assert.equal(ctx.handle.status, 'running');
-  assert.deepEqual(listeningWhenSet, [true, true, true]);
+  assert.deepEqual(listeningWhenSet, [true, true]);
   assert.deepEqual(runner.vars, all(ctx.ports));
 });
 
 test('a flag response that passes through is patched, and the state shows it', async (t) => {
   const ctx = await setup(t);
   const res = await request({ port: ctx.ports.cloudcode, method: 'POST', path: '/v1internal:listExperiments', body: '{}' });
-  assert.deepEqual(parse(res).flags, [{ name: 'x', boolValue: true }, { name: 'n', intValue: '3' }]);
+  assert.deepEqual(parse(res).flags, [{ name: 'x', boolValue: true }, { name: 'n', intValue: '3' }, ...FLAG_SOURCE_ENTRIES]);
   const other = await request({ port: ctx.ports.aicode, path: '/v1alpha/remote:listProjects' });
   assert.deepEqual(parse(other), { other: true });
 
@@ -216,6 +219,46 @@ test('a flag response that passes through is patched, and the state shows it', a
   assert.deepEqual(state.lastInjection.cloudcode.applied, ['x']);
   assert.deepEqual(state.warnings, []);
   assert.equal(state.app.version, '9.9.9');
+});
+
+test('the client is kept from reading its flags from aicode, where they do not go through us', async (t) => {
+  const upstreamFlags = [
+    { name: 'use-aicode-mendel', flagId: 7, boolValue: true },
+    { name: 'x', boolValue: false },
+  ];
+  // Not even an override of the user can turn it: every other override would be lost with it.
+  const ctx = await setup(t, { flags: { 'use-aicode-mendel': true }, upstreamFlags });
+  const ask = async () => parse(await request({ port: ctx.ports.cloudcode, method: 'POST', path: '/v1internal:listExperiments', body: '{}' })).flags;
+  assert.deepEqual(await ask(), [
+    { name: 'use-aicode-mendel', flagId: 7, boolValue: false },
+    { name: 'x', boolValue: false },
+    { name: 'shadow-call-aicode-mendel', boolValue: false },
+  ]);
+  // They are not counted as overrides of the user.
+  assert.deepEqual((await ctx.handle.getState()).lastInjection.cloudcode.applied, []);
+  // With rewriting off, the client gets what the server sent.
+  await ctx.post('enabled', { enabled: false });
+  assert.deepEqual(await ask(), upstreamFlags);
+});
+
+test('the aicode variable is never set, and the one of an older version is cleared', async (t) => {
+  const runner = fakeRunner();
+  const ctx = await setup(t, { runner, start: false });
+  runner.vars.AICODE_ENDPOINT_URL = `http://127.0.0.1:${ctx.ports.aicode}`;
+  ctx.handle = await ctx.start();
+  // With it, the client would open dictation and voice mode with TLS on our plain HTTP port.
+  assert.deepEqual(runner.vars, all(ctx.ports));
+  assert.equal(Object.hasOwn(runner.vars, 'AICODE_ENDPOINT_URL'), false);
+  // A program that was started earlier still has it, and is served until it is restarted.
+  const res = await request({ port: ctx.ports.aicode, path: '/v1alpha:fetchConfig' });
+  assert.deepEqual(parse(res).experimentConfig.experimentFlags, [{ name: 'x', boolValue: true }, ...FLAG_SOURCE_ENTRIES]);
+  await ctx.handle.stop();
+
+  // The value of another program is not touched, and is no conflict.
+  runner.vars.AICODE_ENDPOINT_URL = 'http://127.0.0.1:9999';
+  const again = await ctx.start();
+  assert.deepEqual(runner.vars, { ...all(ctx.ports), AICODE_ENDPOINT_URL: 'http://127.0.0.1:9999' });
+  assert.deepEqual((await again.getState()).warnings, []);
 });
 
 test('the settings page changes overrides, and a value of the wrong type is refused', async (t) => {
@@ -313,7 +356,6 @@ test('stopping clears the variables and frees the ports', async (t) => {
 test('a forwarder variable set by another program is not overwritten, and the settings page is still there to say so', async (t) => {
   const runner = fakeRunner({ CLOUD_CODE_URL: 'http://127.0.0.1:8888' });
   const ctx = await setup(t, { runner });
-  // Neither forwarder variable is set: one without the other would split the traffic.
   assert.deepEqual(runner.vars, { CLOUD_CODE_URL: 'http://127.0.0.1:8888', ...pageVar(ctx.ports) });
   const state = await ctx.handle.getState();
   assert.equal(state.env.status, 'conflict');
@@ -489,11 +531,16 @@ test('a change of the variables that is asked for while the daemon stops does no
 
 test('the server flag list survives a daemon restart', async (t) => {
   const ctx = await setup(t);
-  await request({ port: ctx.ports.aicode, path: '/v1alpha:fetchConfig' });
+  await request({ port: ctx.ports.cloudcode, method: 'POST', path: '/v1internal:listExperiments', body: '{}' });
   await ctx.handle.stop();
+  // A list that an older version saved from aicode would never be brought up to date again.
+  const saved = JSON.parse(fs.readFileSync(files.state(), 'utf8'));
+  saved.serverFlags.aicode = { stale: { type: 'boolValue', value: true } };
+  fs.writeFileSync(files.state(), JSON.stringify(saved));
   const again = await ctx.start();
   const state = await again.getState();
-  assert.equal(state.server.count, 1);
+  assert.equal(state.server.count, 2);
+  assert.deepEqual(Object.keys(parse(await ctx.get('server-flags')).flags), ['x', 'n']);
   assert.deepEqual(state.lastInjection, {});
 });
 
@@ -519,7 +566,7 @@ test('the state says when the client needs a restart', async (t) => {
 test('a client that started without the page variable needs a restart to get the settings page', async (t) => {
   const client = fakeClient();
   const ctx = await setup(t, { client, flags: {} });
-  // It started before the page files could be served: it has the forwarders only.
+  // It started before the page files could be served: it has the forwarder only.
   Object.assign(client.current, { running: true, lsPid: 10, lsStartedAt: Date.now() + 60_000, env: ours(ctx.ports) });
   let state = await ctx.handle.getState();
   assert.equal(state.pendingReason, 'not-routed');
@@ -549,13 +596,13 @@ test('with rewriting off, a client needs the page variable and nothing else', as
   });
   assert.equal(state.client.routed, false);
   assert.equal(state.page.carried, true);
-  // Turned on again: now the forwarders are missing.
+  // Turned on again: now the forwarder is missing.
   await ctx.post('enabled', { enabled: true });
   await waitFor(async () => (await ctx.handle.getState()).pendingReason === 'not-routed');
 });
 
 test('computePending', () => {
-  const base = { CLOUD_CODE_URL: 'http://127.0.0.1:1', AICODE_ENDPOINT_URL: 'http://127.0.0.1:2' };
+  const base = { CLOUD_CODE_URL: 'http://127.0.0.1:1' };
   const page = { AGY_DEV_UI_URL: 'http://127.0.0.1:3' };
   const both = { ...base, ...page };
   const client = (env, lsStartedAt = 1000) => ({ running: true, lsPid: 1, lsStartedAt, env });
@@ -567,11 +614,11 @@ test('computePending', () => {
   assert.deepEqual(pending({ enabled: true, client: stopped, changedAt: 5000 }), { pending: false, reason: null, routed: null, carries: null });
   assert.equal(pending({ enabled: true, client: { ...client(both), lsPid: null } }).pending, false);
 
-  // Rewriting on: the client needs all three variables.
+  // Rewriting on: the client needs both variables.
   assert.deepEqual(pending({ enabled: true, client: client({}) }), { pending: true, reason: 'not-routed', routed: false, carries: false });
   assert.deepEqual(pending({ enabled: true, client: client(both), changedAt: 500 }), { pending: false, reason: null, routed: true, carries: true });
-  // One forwarder variable alone is not enough.
-  assert.equal(reason({ enabled: true, client: client({ ...page, CLOUD_CODE_URL: base.CLOUD_CODE_URL }) }), 'not-routed');
+  // The page variable alone is not enough.
+  assert.equal(reason({ enabled: true, client: client(page) }), 'not-routed');
   // A variable with another value does not count.
   assert.equal(reason({ enabled: true, client: client({ ...both, CLOUD_CODE_URL: 'http://127.0.0.1:8888' }) }), 'not-routed');
   // Without the page variable the settings page is missing.
@@ -583,7 +630,6 @@ test('computePending', () => {
   // Rewriting off: the page variable alone is right.
   assert.deepEqual(pending({ enabled: false, client: client(page), changedAt: 9999 }), { pending: false, reason: null, routed: false, carries: true });
   assert.equal(reason({ enabled: false, client: client(both) }), 'still-routed');
-  assert.equal(reason({ enabled: false, client: client({ ...page, CLOUD_CODE_URL: base.CLOUD_CODE_URL }) }), 'still-routed');
   assert.equal(reason({ enabled: false, client: client({}) }), 'not-routed');
 
   // The page files cannot be served: the client should not carry the page variable.
@@ -592,7 +638,7 @@ test('computePending', () => {
   assert.equal(reason({ enabled: false, client: client(page), wantPage: false }), 'page-off');
   assert.deepEqual(pending({ enabled: false, client: client({}), wantPage: false, changedAt: 9999 }), { pending: false, reason: null, routed: false, carries: false });
 
-  // Without `page` and `wantPage`, only the forwarders count.
+  // Without `page` and `wantPage`, only the forwarder counts.
   assert.deepEqual(computePending({ enabled: true, client: client(base), base, changedAt: 0 }), { pending: false, reason: null, routed: true, carries: true });
 });
 
@@ -924,7 +970,8 @@ test('turning the price feature on downloads the list and fills in the costs', a
 
   // The flag it needs goes to the client; the feature itself is no flag and does not.
   const flags = parse(await request({ port: ctx.ports.cloudcode, method: 'POST', path: '/v1internal:listExperiments', body: '{}' })).flags;
-  assert.deepEqual(flags.map((flag) => flag.name).sort(), ['cost-on', 'n', 'x']);
+  const ownNames = FLAG_SOURCE_ENTRIES.map((entry) => entry.name);
+  assert.deepEqual(flags.map((flag) => flag.name).filter((name) => !ownNames.includes(name)).sort(), ['cost-on', 'n', 'x']);
 });
 
 test('the price feature needs the flag of the other group', async (t) => {

@@ -157,11 +157,12 @@ Run `npm link` in the repo to use the `agy-plus` CLI globally:
 ## How It Works & Security
 
 ```text
-Antigravity ──HTTP──▶ agy-plus (127.0.0.1:47931 / 47932) ──HTTPS──▶ Google
-            ──HTTP──▶ agy-plus (127.0.0.1:47933 UI assets & settings API)
+Antigravity ──HTTP───▶ agy-plus (127.0.0.1:47931) ──HTTPS──▶ Google
+            ──HTTP───▶ agy-plus (127.0.0.1:47933 UI assets & settings API)
+            ──HTTPS──▶ Google (dictation, voice mode and more; not through agy-plus)
 ```
 
-- **Request forwarding (47931 / 47932)**: The daemon injects `CLOUD_CODE_URL` and `AICODE_ENDPOINT_URL` into your login session (`launchctl setenv` on macOS; user environment variables + Explorer broadcast on Windows). Only configured experiment flags, model templates, and title-generation prompts are rewritten in transit; all other traffic (including chat streams) is piped straight through unchanged.
+- **Request forwarding (47931)**: The daemon injects `CLOUD_CODE_URL` into your login session (`launchctl setenv` on macOS; user environment variables + Explorer broadcast on Windows). Only configured experiment flags, model templates, and title-generation prompts are rewritten in transit; all other traffic (including chat streams) is piped straight through unchanged.
 - **In-memory UI injection (47933)**: Via `AGY_DEV_UI_URL`, the daemon reads the original UI bundle directly from the installed language server binary and adds the settings page, cost estimator, and localization scripts to `main.js` in memory (with "Keep unsent drafts" on, it also changes one check at startup), without modifying the app installation. If a client update changes one code shape, only that patch is skipped with a warning in Settings.
 - **Local isolation & privacy**: All listeners bind strictly to `127.0.0.1`, upstream connections always verify HTTPS certificates, and logs never record headers or request/response bodies. The settings API verifies that callers belong to your own local user/desktop session and enforces `Host`, `Sec-Fetch-Site: same-origin`, and no-`Origin` checks to block other local users and browser pages.
 

@@ -28,7 +28,7 @@ import { findUiBundle } from './bundle.mjs';
 import { allOurEnv, applyEnv, clearEnv, ourEnv, ourUiEnv, readEnv, sessionEnvRunner } from './env.mjs';
 import { PING_PATH, createForwarder } from './forward.mjs';
 import { loadDictionary } from './l10n.mjs';
-import { BUILTIN_TEMPLATES, MODELS_KIND, effectiveTemplates, isValidFlagName } from './patch.mjs';
+import { BUILTIN_TEMPLATES, FLAG_SOURCE, MODELS_KIND, effectiveTemplates, isValidFlagName } from './patch.mjs';
 import { createPeerCheck, isOurListener as realIsOurListener } from './peer.mjs';
 import { languageServerCandidates } from './platform.mjs';
 import { createPriceStore } from './prices.mjs';
@@ -44,6 +44,8 @@ export const VERSION = PACKAGE.version;
 /** Raised in a version whose login item or installers need a new install (see update.mjs). */
 export const LOGIN_ITEM = Number.isSafeInteger(PACKAGE.agyPlus?.loginItem) ? PACKAGE.agyPlus.loginItem : null;
 
+// Nothing points a new client at the aicode forwarder. It stays for programs that were started
+// while agy-plus 0.7.0 or older was running: they keep its address until they are restarted.
 const UPSTREAM_NAMES = ['cloudcode', 'aicode'];
 const MAX_OVERRIDES = 2000;
 const CATALOG_FILE = path.join(ROOT, 'src', 'catalog.json');
@@ -179,8 +181,8 @@ function compactFlags(server) {
  * Does the running client need a restart before the current settings apply?
  * The answer is read from the client's own process, not from what we remember doing.
  *
- * `base` are the two forwarder variables: the client should carry them while rewriting is
- * on. `page` is the page-file variable: the client should carry it while the page files can
+ * `base` is the forwarder variable: the client should carry it while rewriting is on.
+ * `page` is the page-file variable: the client should carry it while the page files can
  * be served (`wantPage`), also while rewriting is off, because the settings page is in them.
  * @returns {{ pending: boolean, reason: string|null, routed: boolean|null, carries: boolean|null }}
  *          `routed`: the client sends its cloud requests through us.
@@ -257,9 +259,10 @@ export async function startDaemon({
   const serverFlags = {};
   const serverSeenAt = {};
   for (const name of UPSTREAM_NAMES) {
-    const saved = persisted.serverFlags?.[name];
+    // What an older version saved from aicode is not kept up to date any more.
+    const saved = name === 'cloudcode' ? persisted.serverFlags?.[name] : null;
     serverFlags[name] = saved && typeof saved === 'object' ? saved : null;
-    serverSeenAt[name] = Number(persisted.serverSeenAt?.[name]) || null;
+    serverSeenAt[name] = (serverFlags[name] && Number(persisted.serverSeenAt?.[name])) || null;
   }
   // The page asks for the flag list again when this number changes. It starts at the start
   // time, so that a page that was open before a restart never meets a number it already has.
@@ -300,7 +303,8 @@ export async function startDaemon({
       at: report.at,
       kind: report.kind,
       ok: report.ok,
-      applied: report.applied || [],
+      // The overrides of the user only: the page says how many were made.
+      applied: (report.applied || []).filter((name) => !Object.hasOwn(FLAG_SOURCE, name)),
       skipped: report.skipped || [],
       error: report.error || null,
     };
@@ -371,7 +375,7 @@ export async function startDaemon({
   }
 
   const identity = () => ({ pid: process.pid, version: VERSION });
-  const getFlags = () => (config.enabled ? config.flags : {});
+  const getFlags = () => (config.enabled ? { ...config.flags, ...FLAG_SOURCE } : {});
   // ---- page files ---------------------------------------------------------------------
 
   /** What the client gets for a flag: the override, else what the server sends. */
@@ -483,9 +487,8 @@ export async function startDaemon({
 
   /**
    * The variables the login session should have now, in the groups that are set together.
-   * The two forwarder variables are one group: one without the other would split the traffic.
-   * The page-file variable stands alone, and it stays while rewriting is off: the settings
-   * page, where rewriting is turned on again, is in the page files.
+   * The page-file variable stays while rewriting is off: the settings page, where rewriting
+   * is turned on again, is in the page files.
    */
   function wantedGroups() {
     const groups = [];
@@ -517,11 +520,9 @@ export async function startDaemon({
       for (const [flag, info] of Object.entries(serverFlags[name] || {})) {
         if (!out[flag]) out[flag] = { type: info.type, value: info.value, sources: [name] };
         else {
+          // cloudcode comes first: it is the response the client reads its flags from.
           out[flag].sources.push(name);
-          if (out[flag].type !== info.type || out[flag].value !== info.value) {
-            // aicode is the response the client asks for every minute; show that value.
-            out[flag] = { type: info.type, value: info.value, sources: out[flag].sources, differs: true };
-          }
+          if (out[flag].type !== info.type || out[flag].value !== info.value) out[flag].differs = true;
         }
       }
     }

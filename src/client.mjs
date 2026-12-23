@@ -82,6 +82,17 @@ export async function clientState(appPath) {
   return state;
 }
 
+/**
+ * The environment for `open`, which hands its own environment on to the app. Without our
+ * variables the app gets them as the login session has them now, and not as they were when
+ * the terminal we may run in was opened. Exported for the tests.
+ */
+export function openEnv(base) {
+  const env = { ...base };
+  for (const name of Object.values(ENV_NAMES)) delete env[name];
+  return env;
+}
+
 /** Quit the app (if it runs), wait for it to exit, start it again. */
 export async function restartClient(appPath) {
   if (onWindows()) return windows.restartClient(appPath);
@@ -119,6 +130,6 @@ export async function restartClient(appPath) {
     if (!quit) return { ok: false, error: 'the app did not quit' };
     await sleep(800);
   }
-  const opened = await run('/usr/bin/open', ['-a', appPath]);
+  const opened = await run('/usr/bin/open', ['-a', appPath], { env: openEnv(process.env) });
   return opened.ok ? { ok: true, method } : { ok: false, error: 'could not start the app' };
 }
