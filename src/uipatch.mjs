@@ -20,7 +20,8 @@
 
 import vm from 'node:vm';
 import { patchL10n } from './l10n.mjs';
-import { IDENT, patchSettingsPage, positions } from './settingspage.mjs';
+import { IDENT, joinLines, positions } from './scripttext.mjs';
+import { patchSettingsPage } from './settingspage.mjs';
 
 /**
  * The function that fills in the costs of a cost summary. It runs inside Antigravity's page,
@@ -316,7 +317,8 @@ export function isPriceTable(table) {
  */
 export function patchCostSummary(source, table) {
   if (!isPriceTable(table)) return { ok: false, reason: 'there is no price list yet' };
-  const places = costPlaces(source);
+  const joined = joinLines(source);
+  const places = costPlaces(joined.text);
   if (places.length !== 1) return { ok: false, reason: `the place for the costs was found ${places.length} times, not once` };
   const { start, end, from, to } = places[0];
   // The function is made once for each page load. A failure while it is made leaves the summary as it is.
@@ -325,28 +327,33 @@ export function patchCostSummary(source, table) {
     costRepricerFactory.toString() +
     `)(${JSON.stringify(table)})}catch(e){try{console.error("[agy-plus]",e)}catch(_){}return a=>a}})()))`;
   const replacement = `${from}.costSummary!==void 0&&(${to}.costSummary=${call}(${from}.costSummary))`;
-  return { ok: true, source: source.slice(0, start) + replacement + source.slice(end) };
+  return { ok: true, source: joined.change([{ start, end, text: replacement }]) };
 }
 
-/** The fixed words of the one place where the page asks whether to keep drafts: `F(S,"…")&&`. */
-const DRAFT_MARKER = ',"enable-input-draft-persistence")&&';
+/**
+ * The fixed words of the one place where the page asks whether to keep drafts: `F(S,"…")&&`
+ * up to 2.42, `S.getExperimentEnabled("…")&&` from 2.43.
+ */
+const DRAFT_MARKER = '"enable-input-draft-persistence")&&';
 
 /**
- * Keep drafts without asking: the question `F(S,"enable-input-draft-persistence")` becomes `!0`.
+ * Keep drafts without asking: the whole question becomes `!0`.
  * @returns {{ ok: true, source: string } | { ok: false, reason: string }}
  */
 export function patchDraftCheck(source) {
-  // A whole name before it, not the end of a longer name or of a member: `F(S` only.
-  const call = new RegExp(`(?<![\\w$.])${IDENT}\\(${IDENT}$`);
+  // The call from its first name on. Only a part of it (`a().F(S,`) or its opposite (`!F(S,`)
+  // must not be replaced.
+  const call = new RegExp(`(?<![\\w$.!])${IDENT}(?:\\.${IDENT})*\\((?:${IDENT},)?$`);
+  const joined = joinLines(source);
   const places = [];
-  for (const at of positions(source, DRAFT_MARKER)) {
-    const found = call.exec(source.slice(Math.max(0, at - 60), at));
+  for (const at of positions(joined.text, DRAFT_MARKER)) {
+    const found = call.exec(joined.text.slice(Math.max(0, at - 120), at));
     // The "&&" after the question stays.
     if (found) places.push({ start: at - found[0].length, end: at + DRAFT_MARKER.length - 2 });
   }
   if (places.length !== 1) return { ok: false, reason: `the place for the drafts was found ${places.length} times, not once` };
   const { start, end } = places[0];
-  return { ok: true, source: `${source.slice(0, start)}!0${source.slice(end)}` };
+  return { ok: true, source: joined.change([{ start, end, text: '!0' }]) };
 }
 
 /** The names of the changes, as the catalog spells them in "uiPatch". */

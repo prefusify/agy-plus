@@ -87,6 +87,28 @@ export function cleanPrices(models) {
   return out;
 }
 
+/**
+ * The list with one more key for each model that can be told without its generation. Since
+ * December 2026 the client calls some models "Gemini Hydrogen (High)", and the list has
+ * "Gemini 4 Hydrogen". A shorter name that fits more than one model is left out: no cost is
+ * better than the cost of another model.
+ */
+export function withShortNames(models) {
+  const short = new Map();
+  for (const key of Object.keys(models)) {
+    const parts = /^([a-z]+)(?:-\d+)+(-[a-z].*)$/.exec(key);
+    if (parts) short.set(parts[1] + parts[2], short.has(parts[1] + parts[2]) ? null : key);
+  }
+  const names = [...short.keys()];
+  const out = { ...models };
+  for (const [name, key] of short) {
+    // "gemini-pro" could also be the "Pro Preview" of a later generation.
+    if (key === null || Object.hasOwn(models, name) || names.some((other) => other.startsWith(`${name}-`))) continue;
+    out[name] = models[key];
+  }
+  return out;
+}
+
 /** Download the list. Only this one address is asked, and no redirect is followed. */
 export async function fetchPriceList({ url = PRICES_URL, fetchImpl = globalThis.fetch, timeoutMs = 60_000, maxBytes = MAX_BYTES } = {}) {
   const res = await fetchImpl(url, {
@@ -115,6 +137,8 @@ export async function fetchPriceList({ url = PRICES_URL, fetchImpl = globalThis.
  */
 export function createPriceStore({ file, fetchList = fetchPriceList, log = () => {}, now = Date.now, maxAgeMs = 24 * 3600_000, retryMs = 3600_000 }) {
   let models = {};
+  /** `models` with the short names. */
+  let named = {};
   let fetchedAt = null;
   let failure = null;
   let inflight = null;
@@ -129,6 +153,7 @@ export function createPriceStore({ file, fetchList = fetchPriceList, log = () =>
   } catch {
     // no list yet
   }
+  named = withShortNames(models);
 
   function save() {
     try {
@@ -147,6 +172,7 @@ export function createPriceStore({ file, fetchList = fetchPriceList, log = () =>
           const count = Object.keys(next).length;
           if (count === 0) throw new Error(`no prices of ${PRICES_PROVIDER} in the list`);
           models = next;
+          named = withShortNames(models);
           fetchedAt = now();
           failure = null;
           cachedTable = null;
@@ -186,7 +212,7 @@ export function createPriceStore({ file, fetchList = fetchPriceList, log = () =>
   function table() {
     if (cachedTable) return cachedTable;
     const rows = {};
-    for (const [key, row] of Object.entries(models)) rows[key] = [row.input, row.output, row.cacheRead];
+    for (const [key, row] of Object.entries(named)) rows[key] = [row.input, row.output, row.cacheRead];
     if (!isPriceTable(rows)) return null;
     const version = crypto.createHash('sha1').update(JSON.stringify(rows)).digest('hex').slice(0, 16);
     cachedTable = { version, rows };
@@ -196,7 +222,7 @@ export function createPriceStore({ file, fetchList = fetchPriceList, log = () =>
   /** The price of a model name of the client, or null. */
   function lookup(name) {
     const key = modelKey(name);
-    return key && Object.hasOwn(models, key) ? models[key] : null;
+    return key && Object.hasOwn(named, key) ? named[key] : null;
   }
 
   /**
@@ -210,7 +236,7 @@ export function createPriceStore({ file, fetchList = fetchPriceList, log = () =>
     const unpriced = [];
     for (const name of clientModels) {
       const key = modelKey(name);
-      const row = key && Object.hasOwn(models, key) ? models[key] : null;
+      const row = lookup(name);
       if (!row) unpriced.push({ name, priced: false });
       else if (!priced.has(key)) {
         const base = name.replace(/(\s*\([^()]*\))+\s*$/, '').trim() || name;

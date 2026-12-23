@@ -912,7 +912,8 @@ test('turning the price feature on downloads the list and fills in the costs', a
 
   const script = await ctx.script();
   assert.ok(script.includes('__agyPlusCost'));
-  assert.ok(script.includes('{"gemini-4-neon":[3,15,0.15]}'));
+  // With the name that the client gives the model since December 2026.
+  assert.ok(script.includes('{"gemini-4-neon":[3,15,0.15],"gemini-neon":[3,15,0.15]}'));
   // The Chinese interface is another feature, and it is off.
   assert.equal(script.includes('__agyPlusL10n'), false);
   const state = await ctx.state();

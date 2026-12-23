@@ -45,6 +45,10 @@ const KNOWN_DESCRIPTIONS = Object.freeze({
     zh: '开发、打包与调试带交互界面的 MCP App 的说明。',
     en: 'Guide for building, packaging, and debugging interactive MCP Apps.',
   },
+  memory: {
+    zh: '查看、更新或删除跨对话记忆（/memory）的说明。',
+    en: 'Reviews, updates, or deletes what the agent remembers across chats (/memory).',
+  },
   'migrate-agent-settings': {
     zh: '从 Claude Code、Codex、Cursor、Gemini CLI 迁移配置的说明。',
     en: 'Migrates settings, skills, and MCP servers from other coding agents.',

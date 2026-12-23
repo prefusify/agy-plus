@@ -22,6 +22,7 @@
 
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { joinLines, positions } from './scripttext.mjs';
 
 /** The attributes whose value the user can see or hear. */
 export const L10N_ATTRIBUTES = Object.freeze([
@@ -1166,25 +1167,22 @@ export function comparedValues(source) {
  * path. Missing or ambiguous anchors are silently skipped so DOM translation is never affected.
  */
 function patchIpcCalls(source) {
-  let out = source;
-  const menuAnchor = 'window.electronNative?.showContextMenu?.(';
-  const menuAt = out.indexOf(menuAnchor);
-  if (menuAt !== -1 && out.indexOf(menuAnchor, menuAt + menuAnchor.length) === -1) {
-    const menuWrap =
-      '(globalThis.__agyPlusL10n?.wrapContextMenu?.(window.electronNative)??window.electronNative?.showContextMenu?.bind?.(window.electronNative))?.(';
-    out = out.slice(0, menuAt) + menuWrap + out.slice(menuAt + menuAnchor.length);
-  }
-  const notifAnchor = 'this.bridge.send(';
-  const notifAt = out.indexOf(notifAnchor);
-  if (
-    notifAt !== -1 &&
-    out.indexOf(notifAnchor, notifAt + notifAnchor.length) === -1 &&
-    out.slice(Math.max(0, notifAt - 2000), notifAt).includes('nativeNotifications')
-  ) {
-    const notifWrap = '(globalThis.__agyPlusL10n?.wrapNotificationSend?.(this.bridge)??this.bridge.send.bind(this.bridge))(';
-    out = out.slice(0, notifAt) + notifWrap + out.slice(notifAt + notifAnchor.length);
-  }
-  return out;
+  const joined = joinLines(source);
+  const edits = [];
+  const wrap = (anchor, text, fits = () => true) => {
+    const places = positions(joined.text, anchor);
+    if (places.length === 1 && fits(places[0])) edits.push({ start: places[0], end: places[0] + anchor.length, text });
+  };
+  wrap(
+    'window.electronNative?.showContextMenu?.(',
+    '(globalThis.__agyPlusL10n?.wrapContextMenu?.(window.electronNative)??window.electronNative?.showContextMenu?.bind?.(window.electronNative))?.('
+  );
+  wrap(
+    'this.bridge.send(',
+    '(globalThis.__agyPlusL10n?.wrapNotificationSend?.(this.bridge)??this.bridge.send.bind(this.bridge))(',
+    (at) => joined.text.slice(Math.max(0, at - 2000), at).includes('nativeNotifications')
+  );
+  return joined.change(edits);
 }
 
 /**

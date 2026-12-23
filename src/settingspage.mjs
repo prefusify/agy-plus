@@ -16,11 +16,10 @@
 //
 // The page asks its own origin for /__agy_plus/<name>.json (see api.mjs).
 
+import { IDENT, joinLines, positions } from './scripttext.mjs';
+
 /** The name of the page: in the navigation, and in the state of the client. */
 export const SETTINGS_SCREEN = 'AGY Plus';
-
-/** A name in the page script. */
-export const IDENT = '[A-Za-z_$][\\w$]*';
 
 /**
  * The page. It runs inside Antigravity's window, so it is plain JavaScript without imports.
@@ -1014,25 +1013,18 @@ export function settingsPageFactory(React, options) {
 
 // ---- the changes to the page script -------------------------------------------------------
 
-/** Every position of `mark` in `source`. */
-export function positions(source, mark) {
-  const out = [];
-  for (let at = source.indexOf(mark); at !== -1; at = source.indexOf(mark, at + 1)) out.push(at);
-  return out;
-}
-
 // The fixed words of each place are searched for first, and the names are read next to
 // them: a pattern that starts with a free name takes seconds over a script of this size.
+// `source` is the script without its line breaks here (see scripttext.mjs).
 
 /**
  * The table of the navigation: [{screen:"General"},{screen:"App",label:"Application"},…].
  * From 2.42 each page also names the section it is listed in: {screen:"General",section:"preferences"}.
  * `section` is the one of the last page, or null when the pages have none.
- * The script may break a line after a comma.
  */
 function navigationTable(source) {
-  const more = '(?:,\\s*(?:label|section):"[^"{}\\\\]*")*\\}';
-  const shape = new RegExp(`\\[\\{screen:"General"${more}(?:,\\s*\\{screen:"[^"{}\\\\]*"${more})+\\]`, 'y');
+  const more = '(?:,(?:label|section):"[^"{}\\\\]*")*\\}';
+  const shape = new RegExp(`\\[\\{screen:"General"${more}(?:,\\{screen:"[^"{}\\\\]*"${more})+\\]`, 'y');
   const found = [];
   for (const at of positions(source, '[{screen:"General"')) {
     shape.lastIndex = at;
@@ -1095,12 +1087,14 @@ function pageReports(source) {
  */
 export function patchSettingsPage(source, options) {
   const name = JSON.stringify(SETTINGS_SCREEN);
-  if (source.includes(`{screen:${name}}`) || source.includes(`{screen:${name},`)) return { ok: false, reason: 'the settings already have a page with this name' };
-  const tables = navigationTable(source);
+  const joined = joinLines(source);
+  const { text } = joined;
+  if (text.includes(`{screen:${name}}`) || text.includes(`{screen:${name},`)) return { ok: false, reason: 'the settings already have a page with this name' };
+  const tables = navigationTable(text);
   if (tables.length !== 1) return { ok: false, reason: `the list of setting pages was found ${tables.length} times, not once` };
-  const pages = windowPages(source);
+  const pages = windowPages(text);
   if (pages.length !== 1) return { ok: false, reason: `the pages of the settings window were found ${pages.length} times, not once` };
-  const singles = singlePages(source);
+  const singles = singlePages(text);
   if (singles.length !== 1) return { ok: false, reason: `the single setting page was found ${singles.length} times, not once` };
   const [table] = tables;
   const [page] = pages;
@@ -1121,7 +1115,7 @@ export function patchSettingsPage(source, options) {
       start: table.start,
       end: table.end,
       // The page goes last, in the section of the page before it.
-      text: `(globalThis.__agyPlusSettings=${maker},${source.slice(table.start, table.end - 1)},{screen:${name}${table.section === null ? '' : `,section:${JSON.stringify(table.section)}`}}])`,
+      text: `(globalThis.__agyPlusSettings=${maker},${text.slice(table.start, table.end - 1)},{screen:${name}${table.section === null ? '' : `,section:${JSON.stringify(table.section)}`}}])`,
     },
     {
       start: page.end,
@@ -1130,14 +1124,11 @@ export function patchSettingsPage(source, options) {
     },
     { start: single.end, end: single.end, text: `case ${name}:return ${react}.createElement(${component},{active:!0,compact:!0});` },
   ];
-  const reports = pageReports(source);
+  const reports = pageReports(text);
   if (reports.length === 1) {
     const [report] = reports;
-    edits.push({ start: report.start, end: report.end, text: `(${report.screen}===${name}||${source.slice(report.start, report.end)})` });
+    edits.push({ start: report.start, end: report.end, text: `(${report.screen}===${name}||${text.slice(report.start, report.end)})` });
   }
 
-  edits.sort((a, b) => b.start - a.start);
-  let out = source;
-  for (const edit of edits) out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
-  return { ok: true, source: out, reported: reports.length !== 1 };
+  return { ok: true, source: joined.change(edits), reported: reports.length !== 1 };
 }

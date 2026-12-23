@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { PRICES_PROVIDER, PRICES_URL, cleanPrices, createPriceStore, extractPrices, fetchPriceList } from '../src/prices.mjs';
+import { PRICES_PROVIDER, PRICES_URL, cleanPrices, createPriceStore, extractPrices, fetchPriceList, withShortNames } from '../src/prices.mjs';
 import { isPriceTable } from '../src/uipatch.mjs';
 import { tempHome } from './helpers.mjs';
 
@@ -138,6 +138,28 @@ test('the list is downloaded, kept on disk and read again', async (t) => {
   assert.equal(createPriceStore({ file }).table(), null);
   fs.writeFileSync(file, 'not json');
   assert.equal(createPriceStore({ file }).table(), null);
+});
+
+test('a model that the client names without its generation has a price when only one model fits', async (t) => {
+  const row = (name) => ({ name, input: 1, output: 2, cacheRead: 0.1, cacheFromInput: false });
+  const models = Object.fromEntries(
+    ['gemini-4-hydrogen', 'gemini-3-8-flash', 'gemini-3-5-flash', 'gemini-2-5-pro', 'gemini-3-1-pro-preview', 'claude-opus-5-5', 'gpt-oss-120b'].map((key) => [key, row(key)])
+  );
+  const named = withShortNames(models);
+  assert.deepEqual(Object.keys(named).filter((key) => !Object.hasOwn(models, key)).sort(), ['gemini-hydrogen', 'gemini-pro-preview']);
+  assert.equal(named['gemini-hydrogen'], models['gemini-4-hydrogen']);
+  // A model that has the short name itself keeps its own price.
+  assert.equal(withShortNames({ ...models, 'gemini-hydrogen': row('own') })['gemini-hydrogen'].name, 'own');
+
+  const file = tempFile(t);
+  const store = createPriceStore({ file, fetchList: async () => fakeList() });
+  await store.refresh();
+  assert.deepEqual(store.table().rows['gemini-neon'], [3, 15, 0.15]);
+  assert.equal(store.lookup('Gemini Neon (High)').name, 'Gemini 4 Neon');
+  assert.deepEqual(store.view(['Gemini Neon (High)', 'Gemini Neon (Low)']).models.map((m) => [m.name, m.priced]), [['Gemini Neon', true]]);
+  // Only the names of the list are kept on disk; a list that is read again has the short names too.
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file, 'utf8')).models, 'gemini-neon'), false);
+  assert.deepEqual(createPriceStore({ file }).table().rows, store.table().rows);
 });
 
 test('the settings page gets one line for each model of the client, with or without a price', async (t) => {

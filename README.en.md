@@ -11,7 +11,7 @@
 - **Runs locally with zero dependencies**: Binds strictly to `127.0.0.1`. It sends only two kinds of outside requests: the optional "Estimated costs" feature periodically fetches the public price list from `models.dev`, and "Check for updates" reads the newest version number from GitHub once a day (you can turn it off in Settings). Neither carries any of your data.
 - **Leaves the `agy` CLI untouched**: Identifies traffic by `User-Agent` so only desktop app requests are enhanced while CLI traffic passes through unchanged.
 
-Supports macOS and Windows (Windows 10 1809+, 64-bit), tested on Antigravity 2.42.0.
+Supports macOS and Windows (Windows 10 1809+, 64-bit), tested on Antigravity 2.43.0.
 
 > [!NOTE]
 > Experimental features are unreleased and may be unstable or stop working after client updates. Overriding server-supplied configuration may not comply with Google's Terms of Service — use at your own risk. This project is not affiliated with Google.
@@ -30,6 +30,7 @@ Supplies everyday quality-of-life components omitted from public builds:
 | --- | --- |
 | **Estimated costs** | Calculates estimated turn and subagent costs (otherwise always `$0.0000`) from public Vertex AI list prices on `models.dev` (estimates only, not a bill). |
 | **Built-in interface languages** | Turns on the interface translations that come with Antigravity 2.42 and later but are off by default (Simplified Chinese among them); they follow the system language, or pick one under Appearance → Language. Turn on Chinese interface as well to fill in words not translated yet. |
+| **Language of the agent's replies** | Adds `Response Language` to the `General` settings page; the agent then always replies in the language you pick, while code, identifiers and commands stay as they are. |
 | **Chinese interface** | Translates buttons, menus, context menus, OS notifications, and settings pages into Simplified Chinese without touching chat messages, code blocks, terminal output, or file/model names. |
 | **Chinese conversation titles** | Rewrites the title-generation language instruction in transit so new conversations get Simplified Chinese titles (no restart needed). |
 
@@ -55,23 +56,23 @@ Curated experiment flags organized by category on the AGY Plus settings page:
 | | Background tasks | Adds a `Running` page to Settings listing active background tasks and terminals |
 | | Unified search | The search button at the top left opens one search panel for conversations, files, projects, commands and settings |
 | | Markdown artifact width | Adds a `Chat Layout` option to make Markdown artifacts wider or full-width |
-| | File pane sidebar | Adds an artifact list and file filter to the file viewer sidebar |
 | | Open with another app | Lets you open the currently viewed file in an external application |
-| | Connectors in the input box | Adds a connectors entry to the `Add context` menu in the composer |
+| | Connectors in the input box | Adds a connectors entry to the `Add context` menu of the input box on the home page |
 | | Import sign-ins from Chrome | Copies a site's cookies from Chrome into the built-in browser, from `Cookies by Site` on the `Browser` settings page or from the address bar of the built-in browser, so you need not sign in again |
 | | New dictation | Lets you restrict voice dictation to selected languages |
 | **Conversations** | Conversation groups | Lets you organize conversations into custom user-created groups |
 | | Keep unsent drafts | Preserves unsent text in the input box across app restarts |
 | | Reorder queued messages | When two or more messages wait while the agent works, drag them or press `Alt+↑/↓` to change their order |
 | | Telemetry switch per conversation | Adds a per-conversation toggle to disable telemetry |
-| **Agents** | Memory across conversations | The agent notes your preferences and project facts on its own in Markdown files under `~/.gemini/antigravity/memory` and brings them into new conversations |
+| **Agents** | Memory across conversations | The agent notes your preferences and project facts on its own (Markdown files under `~/.gemini/antigravity/memory`) and brings them into new conversations; turn it off or manage it on the `General` settings page |
 | | Import from other coding agents | A home page prompt and an `Import` settings page bring rules, skills, MCP servers and the local chats of the last 30 days from Claude Code, OpenAI Codex and Cursor into Antigravity |
 | | Teamwork subagents not forced to Flash | Prevents `/teamwork` subagents from being forced onto Flash so they can match the main model |
 | | GitHub permissions per project | Lets you configure a GitHub token and scope allowed GitHub actions per project |
 | | Encourage interactive widgets | Prompts the agent to render interactive HTML widgets inline when a visual helps |
 | **Usage & Marketplace** | Token usage per reply | Adds a `$` button below each reply showing input, cache read, and output tokens |
 | | Plugin user counts | Shows active user counts on marketplace plugin cards |
-| | Add menu on the Plugins page | Adds an Add menu at the top right of the Plugins page, to add a plugin or an MCP server directly |
+| | Add menu on the Plugins page | Adds an Add menu at the top right of the Plugins page, to upload a skill, add an MCP server or create a plugin directly |
+| | Other plugin marketplaces | Lets you add other marketplaces by address on the Plugins page and choose which one to browse (they are not reviewed by Google) |
 | **Computer use** | Computer use | Lets the agent delegate desktop app control to a subagent (macOS only) |
 
 > Additional experiment flags and custom per-model template rules can also be configured directly in `config.json` (`flags` and `templates`).

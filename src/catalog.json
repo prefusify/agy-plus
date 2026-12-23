@@ -58,7 +58,7 @@
       "flags": [
         "enable-developer-mode"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "开发者设置页",
         "en": "Developer settings page"
@@ -74,7 +74,7 @@
       "flags": [
         "enable-cost-accumulator"
       ],
-      "tested": "2.35.1",
+      "tested": "2.43.0",
       "title": {
         "zh": "回复用量",
         "en": "Token usage per reply"
@@ -94,7 +94,7 @@
       ],
       "uiPatch": "costPrices",
       "status": "prices",
-      "tested": "2.35.1",
+      "tested": "2.43.0",
       "riskLabel": {
         "zh": "连接 models.dev",
         "en": "connects to models.dev"
@@ -118,7 +118,7 @@
       "flags": [
         "enable-i18n"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "官方多语言界面",
         "en": "Built-in interface languages"
@@ -129,6 +129,22 @@
       }
     },
     {
+      "id": "response-language",
+      "section": "chinese",
+      "flags": [
+        "enable-response-language"
+      ],
+      "tested": "2.43.0",
+      "title": {
+        "zh": "指定代理的回复语言",
+        "en": "Language of the agent's replies"
+      },
+      "description": {
+        "zh": "在设置的「General」页多出「Response Language」，选好后代理一直用这种语言回复，代码、标识符和命令不变。",
+        "en": "Adds Response Language to the General page of the settings; the agent then always replies in the language you pick, while code, identifiers and commands stay as they are."
+      }
+    },
+    {
       "id": "ui-chinese",
       "section": "chinese",
       "flags": [],
@@ -136,7 +152,7 @@
       "requires": [],
       "uiPatch": "l10n",
       "status": "l10n",
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "界面汉化",
         "en": "Chinese interface"
@@ -153,7 +169,7 @@
       "feature": "chineseTitles",
       "requires": [],
       "status": "titles",
-      "tested": "2.40.0",
+      "tested": "2.43.0",
       "riskLabel": {
         "zh": "改动起标题的请求",
         "en": "changes the title request"
@@ -180,7 +196,7 @@
       "requires": [
         "enable-sidebar-redesign"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "侧边栏收件箱模式",
         "en": "Sidebar inbox mode"
@@ -196,7 +212,7 @@
       "flags": [
         "enable-conversation-groups"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "对话分组",
         "en": "Conversation groups"
@@ -212,7 +228,7 @@
       "flags": [
         "enable-resource-manager"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "后台任务一览",
         "en": "Background tasks"
@@ -228,7 +244,7 @@
       "flags": [
         "enable-unified-search"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "统一搜索",
         "en": "Unified search"
@@ -244,7 +260,7 @@
       "flags": [
         "configure-artifact-width"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "Markdown 工件宽度",
         "en": "Markdown artifact width"
@@ -271,35 +287,19 @@
       }
     },
     {
-      "id": "file-pane-sidebar",
-      "section": "interface",
-      "flags": [
-        "enable-enhanced-file-viewer"
-      ],
-      "tested": "2.35.1",
-      "title": {
-        "zh": "文件面板侧栏",
-        "en": "File pane sidebar"
-      },
-      "description": {
-        "zh": "查看文件时，侧栏多出工件列表和文件筛选框。",
-        "en": "Adds an artifact list and a file filter to the sidebar of the file pane."
-      }
-    },
-    {
       "id": "composer-connectors",
       "section": "interface",
       "flags": [
         "enable-composer-connectors"
       ],
-      "tested": "2.40.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "输入框里的连接器",
         "en": "Connectors in the input box"
       },
       "description": {
-        "zh": "输入框的「添加上下文」（Add context）菜单里多出连接器入口。",
-        "en": "Adds connectors to the \"Add context\" menu of the input box."
+        "zh": "首页输入框的「添加上下文」（Add context）菜单里多出连接器入口。",
+        "en": "Adds connectors to the \"Add context\" menu of the input box on the home page."
       }
     },
     {
@@ -308,7 +308,7 @@
       "flags": [
         "enable-browser-chrome-cookie-import"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "risk": {
         "zh": "导入后浏览器代理能以你的身份操作这些网站；macOS 上导入时要在 Chrome 里打开远程调试，用完记得关掉。",
         "en": "The browser agent can then act as you on those sites; on macOS the import needs Chrome's remote debugging, so turn it off afterwards."
@@ -328,7 +328,7 @@
       "flags": [
         "enable-per-conversation-telemetry-toggle"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "单个对话的遥测开关",
         "en": "Telemetry switch per conversation"
@@ -344,7 +344,7 @@
       "flags": [
         "enable-dictation-rework"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "新版听写",
         "en": "New dictation"
@@ -360,7 +360,7 @@
       "flags": [
         "enable-native-memory"
       ],
-      "tested": "2.40.0",
+      "tested": "2.43.0",
       "risk": {
         "zh": "记下的内容会在以后的对话里发给模型，每个新对话多用几 KB 提示词，过时或错误的笔记可能误导代理。",
         "en": "The notes are sent to the model in later conversations and add a few KB to each new one, and old or wrong notes can mislead the agent."
@@ -370,8 +370,8 @@
         "en": "Memory across conversations"
       },
       "description": {
-        "zh": "代理会主动把你的偏好和项目知识记成 ~/.gemini/antigravity/memory 下的 Markdown 文件，新对话开头自动带入；Antigravity 没有管理界面，可以直接改这些文件。",
-        "en": "The agent notes your preferences and project facts on its own, as Markdown files under ~/.gemini/antigravity/memory, and brings them into new conversations; Antigravity has no page for them, but you can edit the files."
+        "zh": "代理会主动记下你的偏好和项目知识，新对话开头自动带入；可以在设置的「General」页开关和管理，笔记是 ~/.gemini/antigravity/memory 下的 Markdown 文件。",
+        "en": "The agent notes your preferences and project facts on its own and brings them into new conversations; turn it off or manage it on the General page of the settings. The notes are Markdown files under ~/.gemini/antigravity/memory."
       }
     },
     {
@@ -380,7 +380,7 @@
       "flags": [
         "enable-external-agent-migration"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "从其他编程代理迁移",
         "en": "Import from other coding agents"
@@ -397,7 +397,7 @@
         "enable-input-draft-persistence"
       ],
       "uiPatch": "inputDrafts",
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "保留未发送的草稿",
         "en": "Keep unsent drafts"
@@ -413,7 +413,7 @@
       "flags": [
         "enable-queued-messages-redesign"
       ],
-      "tested": "2.40.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "调整排队消息的顺序",
         "en": "Reorder queued messages"
@@ -528,7 +528,7 @@
       "flags": [
         "enable-marketplace-user-count"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "插件使用人数",
         "en": "Plugin user counts"
@@ -544,14 +544,34 @@
       "flags": [
         "enable-customizations-header-add-menu"
       ],
-      "tested": "2.42.0",
+      "tested": "2.43.0",
       "title": {
         "zh": "插件页的「添加」菜单",
         "en": "Add menu on the Plugins page"
       },
       "description": {
-        "zh": "插件页右上角多出「添加」菜单，可以直接添加插件或 MCP 服务器。",
-        "en": "The Plugins page gets an Add menu at the top right, to add a plugin or an MCP server directly."
+        "zh": "插件页右上角多出「添加」菜单，可以直接上传技能、添加 MCP 服务器或创建插件。",
+        "en": "The Plugins page gets an Add menu at the top right, to upload a skill, add an MCP server or create a plugin directly."
+      }
+    },
+    {
+      "id": "add-marketplace",
+      "section": "marketplace",
+      "flags": [
+        "enable-add-marketplace"
+      ],
+      "tested": "2.43.0",
+      "risk": {
+        "zh": "自己添加的插件市场没有经过 Google 审核，里面的插件可以运行命令、读取文件，只添加你信任的来源。",
+        "en": "A marketplace you add is not reviewed by Google, and its plugins can run commands and read files; add only sources you trust."
+      },
+      "title": {
+        "zh": "添加第三方插件市场",
+        "en": "Add other plugin marketplaces"
+      },
+      "description": {
+        "zh": "插件页可以按地址添加别的插件市场，并在各个市场之间切换。",
+        "en": "On the Plugins page you can add other marketplaces by their address and choose which one to browse."
       }
     },
     {

@@ -12,6 +12,7 @@ import {
   patchDraftCheck,
   patchMainJs,
 } from '../src/uipatch.mjs';
+import { fakePageScript } from './helpers.mjs';
 
 function run(source) {
   const context = vm.createContext({ console: { error() {} } });
@@ -417,12 +418,39 @@ test('the page keeps drafts without asking for the flag', () => {
   assert.match(patchDraftCheck(DRAFT_SCRIPT + DRAFT_SCRIPT).reason, /found 2 times/);
   // The name of the flag in another place is not the question.
   assert.match(patchDraftCheck('var a=["x","enable-input-draft-persistence")&&1];').reason, /found 0 times/);
-  assert.match(patchDraftCheck('a.Ek(T,"enable-input-draft-persistence")&&1;').reason, /found 0 times/);
+  // Neither is a part of a longer call, nor its opposite.
+  assert.match(patchDraftCheck('a().Ek(T,"enable-input-draft-persistence")&&1;').reason, /found 0 times/);
+  assert.match(patchDraftCheck('!Ek(T,"enable-input-draft-persistence")&&1;').reason, /found 0 times/);
 
   const page = patchMainJs(DRAFT_SCRIPT, { drafts: true });
   assert.equal(page.ok, true);
   assert.deepEqual(page.parts, { [PART_DRAFTS]: { ok: true, reason: null } });
   assert.equal(page.source, result.source);
+});
+
+test('from 2.43 the page asks for the flag of the drafts with a method', () => {
+  const source = DRAFT_SCRIPT.replace('Ek(T,"', 'T.getExperimentEnabled("');
+  assert.notEqual(source, DRAFT_SCRIPT);
+  assert.equal(patchDraftCheck(source).source, patchDraftCheck(DRAFT_SCRIPT).source);
+  assert.equal(patchDraftCheck('x=1,a.b.on("enable-input-draft-persistence")&&1;').source, 'x=1,!0&&1;');
+});
+
+test('every place is found wherever the script breaks its lines', () => {
+  const words = { exact: { Settings: '设置' }, patterns: [] };
+  const source =
+    fakePageScript() +
+    'function cost(a,b){a.costSummary!==void 0&&(b.costSummary=a.costSummary)}' +
+    'function menu(a){return window.electronNative?.showContextMenu?.(a)}' +
+    'class Sender{constructor(){this.bridge=window.nativeNotifications}go(a){this.bridge.send(a)}}';
+  const options = { prices: TABLE, drafts: true, l10n: words, settings: { api: '/x/', version: '1' } };
+  const marks = ['{screen:"AGY Plus"}', '==="AGY Plus"?"block"', 'case "AGY Plus":return', '__agyPlusCost||', '!0&&B.dispatch', 'wrapContextMenu?.(', 'wrapNotificationSend?.('];
+  const count = (text) => marks.map((mark) => text.replaceAll('\n', '').split(mark).length);
+  const plain = patchMainJs(source, options);
+  assert.equal(plain.ok, true, plain.reason);
+  // A break behind every token after which a build can break a line.
+  const broken = patchMainJs(source.replace(/[,;:?(){}[\]=&|]+/g, '$&\n'), options);
+  assert.equal(broken.ok, true, broken.reason);
+  assert.deepEqual(count(broken.source), count(plain.source));
 });
 
 test('the changes do not depend on each other', () => {

@@ -201,7 +201,7 @@ cmd_install() {
   say "安装完成。agy-plus 已经在运行，以后每次登录会自动启动。" "Done. agy-plus is running and starts at every login."
   say "接下来：" "Next:"
   say "  1. 退出并重新打开 Antigravity（已经开着的窗口里还没有设置页）。" "  1. Quit and reopen Antigravity (a window that is already open does not have the page yet)."
-  say "  2. 在 Antigravity 里打开「设置」，左侧最后一项是 AGY Plus，在那里选要开的功能。" "  2. In Antigravity, open Settings. The last entry on the left is AGY Plus; choose your features there."
+  say "  2. 在 Antigravity 里打开「设置」，左侧「System」分组末尾是 AGY Plus，在那里选要开的功能。" "  2. In Antigravity, open Settings. AGY Plus is at the end of the System section on the left; choose your features there."
   say "  3. 按页面上的提示重启 Antigravity，功能就生效了。" "  3. Restart Antigravity when the page asks you to. The features are then on."
   say "" ""
   say "要卸载，运行：" "To remove agy-plus, run:"
