@@ -28,7 +28,7 @@ import { findUiBundle } from './bundle.mjs';
 import { allOurEnv, applyEnv, clearEnv, ourEnv, ourUiEnv, readEnv, sessionEnvRunner } from './env.mjs';
 import { PING_PATH, createForwarder } from './forward.mjs';
 import { loadDictionary } from './l10n.mjs';
-import { BUILTIN_TEMPLATES, FLAG_SOURCE, MODELS_KIND, effectiveTemplates, isValidFlagName } from './patch.mjs';
+import { BUILTIN_TEMPLATES, FLAG_SOURCE, MODELS_KIND, PROGRESS_NOTES, effectiveTemplates, isValidFlagName } from './patch.mjs';
 import { createPeerCheck, isOurListener as realIsOurListener } from './peer.mjs';
 import { languageServerCandidates } from './platform.mjs';
 import { createPriceStore } from './prices.mjs';
@@ -395,13 +395,14 @@ export async function startDaemon({
   const titlesOn = () => config.enabled && config.features.chineseTitles === true;
   const activeTemplates = () =>
     config.enabled ? effectiveTemplates({ features: config.features, templates: config.templates }) : [];
+  const flagTexts = () => (config.enabled && config.features.progressNotes ? PROGRESS_NOTES : {});
   // A feature of agy-plus that changes the page. The client loads its page when it starts.
   const pageFeatures = new Set(pageGroups.map((group) => group.feature).filter(Boolean));
   /** Does the running client need a restart for the step from `before` to `after`? */
   const restartNeeded = (before, after) =>
     !same(before.flags, after.flags) ||
     !same(before.templates || [], after.templates || []) ||
-    Object.keys(BUILTIN_TEMPLATES).some((name) => before.features[name] !== after.features[name]) ||
+    [...Object.keys(BUILTIN_TEMPLATES), 'progressNotes'].some((name) => before.features[name] !== after.features[name]) ||
     FEATURE_NAMES.some((name) => pageFeatures.has(name) && before.features[name] !== after.features[name]);
 
   // ---- prices & builtin skills --------------------------------------------------------
@@ -504,6 +505,7 @@ export async function startDaemon({
       name,
       upstream: config.upstreams[name],
       getFlags,
+      getFlagTexts: flagTexts,
       getTemplates: activeTemplates,
       wantModelNames: pricesOn,
       wantChineseTitles: titlesOn,

@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   BUILTIN_GUIDELINES_TEMPLATE,
   BUILTIN_SLASH_COMMANDS_TEMPLATE,
+  PROGRESS_NOTES,
+  appendFlagTexts,
   applyTemplateTarget,
   effectiveTemplates,
   isValidFlagName,
@@ -271,4 +273,20 @@ test('the built-in slash commands rule empties the section for every model, with
   assert.equal(payload.models.absent.modelExperiments.experiments.other.stringValue, 'x');
   // The empty value is a template comment: an empty string could fall back to the compiled-in section.
   assert.match(BUILTIN_SLASH_COMMANDS_TEMPLATE.replace_with, /^\{\{-? \/\*.*\*\/ -?\}\}$/);
+});
+
+test('a text is added after the text of a flag, and only when the server sends one', () => {
+  const data = {
+    flags: [{ name: 'a', flagId: 7, stringValue: 'Batch.\n' }, { name: 'b', boolValue: true }, { name: 'c', stringValue: '' }],
+    filteredFlags: [{ name: 'a', stringValue: 'old' }, { name: 'z' }],
+  };
+  const result = appendFlagTexts('listExperiments', data, { a: 'Notes.', b: 'Notes.', c: 'Notes.', d: 'Notes.' });
+  assert.deepEqual(data.flags[0], { name: 'a', flagId: 7, stringValue: 'Batch.\n\nNotes.' });
+  assert.deepEqual(data.flags.slice(1), [{ name: 'b', boolValue: true }, { name: 'c', stringValue: '' }]);
+  assert.deepEqual(data.filteredFlags, [{ name: 'z' }]);
+  assert.deepEqual(result.applied, ['a']);
+  assert.deepEqual(result.skipped.map((s) => s.name), ['b', 'c', 'd']);
+  assert.deepEqual(appendFlagTexts('fetchConfig', {}, {}), { applied: [], skipped: [] });
+  // The client reads the text as a Go template: a double brace would be an action.
+  for (const text of Object.values(PROGRESS_NOTES)) assert.doesNotMatch(text, /\{\{|\}\}/);
 });

@@ -7,7 +7,7 @@ import { API_PREFIX } from '../src/api.mjs';
 import { files, loadConfig } from '../src/config.mjs';
 import { LOGIN_ITEM, VERSION, computePending, ping, startDaemon } from '../src/daemon.mjs';
 import { TITLE_NEW } from '../src/forward.mjs';
-import { BUILTIN_GUIDELINES_TEMPLATE, BUILTIN_SLASH_COMMANDS_TEMPLATE } from '../src/patch.mjs';
+import { BUILTIN_GUIDELINES_TEMPLATE, BUILTIN_SLASH_COMMANDS_TEMPLATE, PROGRESS_NOTES } from '../src/patch.mjs';
 import { updateCommand } from '../src/update.mjs';
 import {
   close,
@@ -189,7 +189,7 @@ const FLAG_SOURCE_ENTRIES = [
 
 const parse = (res) => JSON.parse(res.body.toString('utf8'));
 
-const NO_FEATURES = { costPrices: false, uiChinese: false, chineseTitles: false, guidelinesOverride: false, slashCommandsOverride: false };
+const NO_FEATURES = { costPrices: false, uiChinese: false, chineseTitles: false, guidelinesOverride: false, slashCommandsOverride: false, progressNotes: false };
 
 test('the variables are set only after every listener is up', async (t) => {
   const runner = fakeRunner();
@@ -1328,6 +1328,37 @@ test('slashCommandsOverride empties the slash commands section of every model an
 
   const res = parse(await request({ port: ctx.ports.cloudcode, method: 'POST', path: '/v1internal:fetchAvailableModels', body: '{}' }));
   assert.equal(res.models.m1.modelExperiments.experiments[key].stringValue, BUILTIN_SLASH_COMMANDS_TEMPLATE.replace_with);
+});
+
+test('progressNotes adds its rule to the system prompt text of the server, for the desktop app only', async (t) => {
+  const [[name, rule]] = Object.entries(PROGRESS_NOTES);
+  const upstreamFlags = [{ name, stringValue: 'Batch your calls.' }];
+  const ctx = await setup(t, { flags: {}, upstreamFlags });
+  const ask = async (as) =>
+    parse(await request({ port: ctx.ports.cloudcode, method: 'POST', path: '/v1internal:listExperiments', body: '{}', as })).flags.find((f) => f.name === name)?.stringValue;
+  assert.equal(await ask(), 'Batch your calls.');
+
+  assert.equal((await ctx.post('features', { changes: { progressNotes: true } })).status, 200);
+  assert.equal(await ask(), `Batch your calls.\n\n${rule}`);
+  assert.equal(await ask('cli'), 'Batch your calls.');
+  assert.deepEqual((await ctx.handle.getState()).warnings, []);
+
+  // Without a text of the server nothing is put in its place, and the page says so.
+  upstreamFlags.length = 0;
+  assert.equal(await ask(), undefined);
+  assert.deepEqual((await ctx.handle.getState()).warnings.map((w) => w.code), ['skipped']);
+
+  await ctx.post('enabled', { enabled: false });
+  upstreamFlags.push({ name, stringValue: 'Batch your calls.' });
+  assert.equal(await ask(), 'Batch your calls.');
+});
+
+test('progressNotes needs a restart of the client', async (t) => {
+  const ctx = await setupRunning(t);
+  await ctx.post('features', { changes: { progressNotes: true } });
+  const state = await ctx.state();
+  assert.equal(state.pendingRestart, true);
+  assert.equal(state.pendingReason, 'flags-changed');
 });
 
 test('builtin skills can be toggled via the API and are restored when agy-plus is turned off', async (t) => {

@@ -16,7 +16,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
-import { MODELS_KIND, kindOf, modelDisplayNames, patchFlagConfig, patchModelTemplates, summarizeFlags } from './patch.mjs';
+import { MODELS_KIND, appendFlagTexts, kindOf, modelDisplayNames, patchFlagConfig, patchModelTemplates, summarizeFlags } from './patch.mjs';
 
 export const PING_PATH = '/__agy_plus_ping';
 
@@ -118,6 +118,7 @@ function decodeBody(raw, encoding) {
  * @param {string} options.name      Label used in reports ("cloudcode" or "aicode").
  * @param {string} options.upstream  Origin to forward to, for example https://aicode.googleapis.com.
  * @param {() => object} options.getFlags   Current overrides, { name: value }. Empty disables patching.
+ * @param {() => object} [options.getFlagTexts]  Texts to add after the text of a flag, { name: text }.
  * @param {() => boolean} [options.wantModelNames]  While true, the model list is read and its
  *                                                display names are reported as `names`.
  * @param {() => boolean} [options.wantChineseTitles]  While true, the title request of the desktop
@@ -137,6 +138,7 @@ export function createForwarder({
   name,
   upstream,
   getFlags,
+  getFlagTexts = () => ({}),
   getTemplates = () => [],
   wantModelNames = () => false,
   wantChineseTitles = () => false,
@@ -309,6 +311,9 @@ export function createForwarder({
           } else {
             report.server = summarizeFlags(kind, data);
             result = patchFlagConfig(kind, data, getFlags() || {});
+            const added = appendFlagTexts(kind, data, getFlagTexts());
+            result.applied.push(...added.applied);
+            result.skipped.push(...added.skipped);
           }
           report.applied = result.applied;
           report.skipped = result.skipped;

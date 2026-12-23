@@ -8,7 +8,7 @@ import { allOurEnv, applyEnv, clearEnv, oldEnv, ourEnv, ourUiEnv, readEnv } from
 import { buildPlist, copyProgram, installedRoot } from '../src/launchd.mjs';
 import { fakeRunner, tempHome } from './helpers.mjs';
 
-const NO_FEATURES = { costPrices: false, uiChinese: false, chineseTitles: false, guidelinesOverride: false, slashCommandsOverride: false };
+const NO_FEATURES = { costPrices: false, uiChinese: false, chineseTitles: false, guidelinesOverride: false, slashCommandsOverride: false, progressNotes: false };
 
 function useTempHome(t) {
   const home = tempHome();
@@ -264,7 +264,7 @@ test('the login item definition is valid and escapes its strings', (t) => {
 });
 
 test('features of agy-plus are kept apart from the flags, and only known ones are kept', () => {
-  assert.deepEqual(FEATURE_NAMES, ['costPrices', 'uiChinese', 'chineseTitles', 'guidelinesOverride', 'slashCommandsOverride']);
+  assert.deepEqual(FEATURE_NAMES, ['costPrices', 'uiChinese', 'chineseTitles', 'guidelinesOverride', 'slashCommandsOverride', 'progressNotes']);
   assert.deepEqual(normalizeConfig({ features: { costPrices: true, other: true } }).features, { ...NO_FEATURES, costPrices: true });
   assert.deepEqual(normalizeConfig({ features: { uiChinese: true, chineseTitles: true, guidelinesOverride: true, slashCommandsOverride: true } }).features, {
     ...NO_FEATURES,

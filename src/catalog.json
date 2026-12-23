@@ -456,6 +456,22 @@
       }
     },
     {
+      "id": "progress-notes",
+      "section": "agents",
+      "flags": [],
+      "feature": "progressNotes",
+      "requires": [],
+      "tested": null,
+      "title": {
+        "zh": "边做边说",
+        "en": "Progress notes while working"
+      },
+      "description": {
+        "zh": "代理动手前先说要做什么，途中有发现、换方向、受阻或完成一个阶段时再说一两句，不再从头沉默到最后。",
+        "en": "The agent says what it is about to do, then adds a sentence or two when it finds something, changes direction, gets blocked or finishes a stage, instead of staying silent until the end."
+      }
+    },
+    {
       "id": "guidelines-override",
       "section": "agents",
       "flags": [],

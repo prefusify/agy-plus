@@ -136,12 +136,48 @@ export function patchFlagConfig(kind, data, flags) {
     result.applied.push(name);
   }
 
-  if (kind === 'listExperiments' && Array.isArray(data.filteredFlags)) {
-    const applied = new Set(result.applied);
-    data.filteredFlags = data.filteredFlags.filter(
-      (entry) => !(entry && typeof entry === 'object' && applied.has(entry.name))
-    );
+  dropFiltered(kind, data, result.applied);
+  return result;
+}
+
+/** Take the flags we changed out of the second list of a listExperiments response. */
+function dropFiltered(kind, data, applied) {
+  if (kind !== 'listExperiments' || !Array.isArray(data.filteredFlags)) return;
+  data.filteredFlags = data.filteredFlags.filter((entry) => !applied.includes(entry?.name));
+}
+
+/**
+ * The rule of the feature `progressNotes`. The server sends one section of the system prompt
+ * as the text of a flag; the rule goes after that text. The client reads the text as a Go
+ * template, so it must not contain double braces.
+ */
+export const PROGRESS_NOTES = Object.freeze({
+  template__system_prompts__work_efficiently: `Keep the user informed while you work. Skip these rules if another agent started you.
+- Before your first tool call, say in one sentence what you are about to do.
+- After that, write one or two sentences when you find something important, change direction, get blocked or finish a stage, or after four or five tool calls in a row without a word. Do not comment on every call.
+- Write these notes as normal visible text in the language of the conversation, not only in your thinking, update_focus or update_steps.
+- Put each note in the same response as the next tool call. Never end your turn with only a note while work remains.
+- Make the final answer complete on its own: the user may not have read the notes.`,
+});
+
+/**
+ * Add `texts` ({ name: text }) after the text of flags in a parsed response, in place.
+ * A flag that the server does not send as a text is left alone and reported in `skipped`: the
+ * client then uses a text of its own, which must not be replaced by the addition alone.
+ */
+export function appendFlagTexts(kind, data, texts) {
+  const result = { applied: [], skipped: [] };
+  const list = flagList(kind, data, false) || [];
+  for (const [name, text] of Object.entries(texts || {})) {
+    const entry = list.find((item) => item?.name === name);
+    if (typeof entry?.stringValue !== 'string' || !entry.stringValue.trim()) {
+      result.skipped.push({ name, reason: 'server sends no text' });
+      continue;
+    }
+    entry.stringValue = `${entry.stringValue.trimEnd()}\n\n${text}`;
+    result.applied.push(name);
   }
+  dropFiltered(kind, data, result.applied);
   return result;
 }
 

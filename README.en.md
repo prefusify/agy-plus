@@ -30,6 +30,7 @@ Supplies everyday quality-of-life components omitted from public builds:
 | --- | --- |
 | **Estimated costs** | Calculates estimated turn and subagent costs (otherwise always `$0.0000`) from public Vertex AI list prices on `models.dev` (estimates only, not a bill). |
 | **Built-in interface languages** | Turns on the interface translations that come with Antigravity 2.42 and later but are off by default (Simplified Chinese among them); they follow the system language, or pick one under Appearance → Language. Turn on Chinese interface as well to fill in words not translated yet. |
+| **Progress notes while working** | Adds a rule to the system prompt: the agent says what it is about to do, then adds a sentence or two when it finds something, changes direction, gets blocked or finishes a stage, instead of staying silent until the end. |
 | **Language of the agent's replies** | Adds `Response Language` to the `General` settings page; the agent then always replies in the language you pick, while code, identifiers and commands stay as they are. |
 | **Chinese interface** | Translates buttons, menus, context menus, OS notifications, and settings pages into Simplified Chinese without touching chat messages, code blocks, terminal output, or file/model names. |
 | **Chinese conversation titles** | Rewrites the title-generation language instruction in transit so new conversations get Simplified Chinese titles (no restart needed). |
