@@ -124,6 +124,7 @@ async function setup(
         { id: 'zh', uiPatch: 'l10n', feature: 'uiChinese', flags: [] },
         { id: 'titles', feature: 'chineseTitles', flags: [] },
         { id: 'drafts', uiPatch: 'inputDrafts', flags: ['drafts-on'] },
+        { id: 'videos', uiPatch: 'videoAttachments', feature: 'videoAttachments', flags: [] },
       ],
     })
   );
@@ -189,7 +190,7 @@ const FLAG_SOURCE_ENTRIES = [
 
 const parse = (res) => JSON.parse(res.body.toString('utf8'));
 
-const NO_FEATURES = { costPrices: false, uiChinese: false, chineseTitles: false, guidelinesOverride: false, slashCommandsOverride: false, progressNotes: false };
+const NO_FEATURES = { costPrices: false, uiChinese: false, chineseTitles: false, guidelinesOverride: false, slashCommandsOverride: false, progressNotes: false, videoAttachments: false };
 
 test('the variables are set only after every listener is up', async (t) => {
   const runner = fakeRunner();
@@ -718,6 +719,19 @@ test('a page feature with a flag changes the script while the flag is on', async
   assert.ok((await ctx.script()).includes(question));
 });
 
+test('videoAttachments changes the script and needs a restart of the client', async (t) => {
+  const ctx = await setupRunning(t);
+  assert.equal((await ctx.script()).includes('cP(r,/^video'), false);
+  await ctx.post('features', { changes: { videoAttachments: true } });
+  assert.ok((await ctx.script()).includes('cP(r,/^video'));
+  const state = await ctx.state();
+  assert.deepEqual(state.page.script.parts, { settingsPage: PART_OK, videoAttachments: PART_OK });
+  assert.equal(state.pendingReason, 'flags-changed');
+
+  await ctx.post('features', { changes: { videoAttachments: false } });
+  assert.equal((await ctx.script()).includes('cP(r,/^video'), false);
+});
+
 test('when the page files cannot be found, the page variable is not set', async (t) => {
   const client = fakeClient();
   const ctx = await setup(t, { features: { uiChinese: true }, app: false, client });
@@ -899,7 +913,7 @@ test('the page gets what the servers send for each flag', async (t) => {
   // The page reads the same number in the state, to know when to ask again.
   assert.equal(parse(await ctx.get('state')).server.version, after.version);
   // The catalog of the daemon is the one the page shows.
-  assert.deepEqual(parse(await ctx.get('catalog')).groups.map((group) => group.id), ['plain', 'prices', 'zh', 'titles', 'drafts']);
+  assert.deepEqual(parse(await ctx.get('catalog')).groups.map((group) => group.id), ['plain', 'prices', 'zh', 'titles', 'drafts', 'videos']);
 });
 
 // ---- costs at public prices -----------------------------------------------------------

@@ -58,7 +58,7 @@
       "flags": [
         "enable-developer-mode"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "开发者设置页",
         "en": "Developer settings page"
@@ -74,7 +74,7 @@
       "flags": [
         "enable-cost-accumulator"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "回复用量",
         "en": "Token usage per reply"
@@ -94,7 +94,7 @@
       ],
       "uiPatch": "costPrices",
       "status": "prices",
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "riskLabel": {
         "zh": "连接 models.dev",
         "en": "connects to models.dev"
@@ -118,7 +118,7 @@
       "flags": [
         "enable-i18n"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "官方多语言界面",
         "en": "Built-in interface languages"
@@ -134,7 +134,7 @@
       "flags": [
         "enable-response-language"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "指定代理的回复语言",
         "en": "Language of the agent's replies"
@@ -152,7 +152,7 @@
       "requires": [],
       "uiPatch": "l10n",
       "status": "l10n",
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "界面汉化",
         "en": "Chinese interface"
@@ -169,7 +169,7 @@
       "feature": "chineseTitles",
       "requires": [],
       "status": "titles",
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "riskLabel": {
         "zh": "改动起标题的请求",
         "en": "changes the title request"
@@ -196,7 +196,7 @@
       "requires": [
         "enable-sidebar-redesign"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "侧边栏收件箱模式",
         "en": "Sidebar inbox mode"
@@ -212,7 +212,7 @@
       "flags": [
         "enable-conversation-groups"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "对话分组",
         "en": "Conversation groups"
@@ -228,7 +228,7 @@
       "flags": [
         "enable-resource-manager"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "后台任务一览",
         "en": "Background tasks"
@@ -244,7 +244,7 @@
       "flags": [
         "enable-unified-search"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "统一搜索",
         "en": "Unified search"
@@ -260,7 +260,7 @@
       "flags": [
         "configure-artifact-width"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "Markdown 工件宽度",
         "en": "Markdown artifact width"
@@ -292,7 +292,7 @@
       "flags": [
         "enable-composer-connectors"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "输入框里的连接器",
         "en": "Connectors in the input box"
@@ -308,7 +308,7 @@
       "flags": [
         "enable-browser-chrome-cookie-import"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "risk": {
         "zh": "导入后浏览器代理能以你的身份操作这些网站；macOS 上导入时要在 Chrome 里打开远程调试，用完记得关掉。",
         "en": "The browser agent can then act as you on those sites; on macOS the import needs Chrome's remote debugging, so turn it off afterwards."
@@ -328,7 +328,7 @@
       "flags": [
         "enable-per-conversation-telemetry-toggle"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "单个对话的遥测开关",
         "en": "Telemetry switch per conversation"
@@ -380,7 +380,7 @@
       "flags": [
         "enable-external-agent-migration"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "从其他编程代理迁移",
         "en": "Import from other coding agents"
@@ -405,6 +405,23 @@
       "description": {
         "zh": "输入框里没发出去的文字，重启后还在。",
         "en": "Text you typed but did not send is still there after a restart."
+      }
+    },
+    {
+      "id": "video-attachments",
+      "section": "conversations",
+      "flags": [],
+      "feature": "videoAttachments",
+      "requires": [],
+      "uiPatch": "videoAttachments",
+      "tested": "2.43.1",
+      "title": {
+        "zh": "视频直接附进消息",
+        "en": "Send videos with the message"
+      },
+      "description": {
+        "zh": "拖进输入框的 mp4、webm、mov 视频（20 MB 以内）连同声音直接发给 Gemini，代理不用再自己去打开文件；Claude 模型看不了视频，收到的是客户端让 Gemini 写的文字描述。",
+        "en": "An mp4, webm or mov video (up to 20 MB) that you drop into the input box goes to Gemini with its sound, so the agent need not open the file itself; Claude models cannot watch videos and get a description that the client has Gemini write."
       }
     },
     {
@@ -544,7 +561,7 @@
       "flags": [
         "enable-marketplace-user-count"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "插件使用人数",
         "en": "Plugin user counts"
@@ -560,7 +577,7 @@
       "flags": [
         "enable-customizations-header-add-menu"
       ],
-      "tested": "2.43.0",
+      "tested": "2.43.1",
       "title": {
         "zh": "插件页的「添加」菜单",
         "en": "Add menu on the Plugins page"

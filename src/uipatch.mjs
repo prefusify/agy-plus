@@ -15,6 +15,10 @@
 // once, right when it starts, whether the flag for that is on. At that moment the language
 // server often has not fetched the flags yet, so after a start of the client nothing was kept.
 //
+// A fifth change lets a video that is added to a message go to the model with it. The page
+// marks every file without a way of its own as unknown data, videos too, and the language
+// server leaves unknown data out of the message.
+//
 // The changes do not depend on each other. Nothing else in the script changes. When the
 // place for a change cannot be found, that change is left out.
 
@@ -356,10 +360,39 @@ export function patchDraftCheck(source) {
   return { ok: true, source: joined.change([{ start, end, text: '!0' }]) };
 }
 
+/** The one place where the page marks an added file as unknown data: `F(file,"…")`. */
+const UNKNOWN_FILE_MARKER = ',"application/octet-stream")';
+/** The page does this only after it has ruled out the pictures it can show. */
+const PICTURES_RULED_OUT = '"image/svg+xml","image/webp"].includes(';
+
+/**
+ * Let videos keep their own type when they are added to a message. The size limit of the page
+ * for other files (20 MB) stays. The page has a way for videos too, which is closed in the
+ * released client: it is not used, because it drops a video without a word when the page
+ * cannot play it, and records very short ones again without their sound.
+ * @returns {{ ok: true, source: string } | { ok: false, reason: string }}
+ */
+export function patchVideoAttachments(source) {
+  const call = new RegExp(`(?<![\\w$.])${IDENT}\\((${IDENT})$`);
+  const joined = joinLines(source);
+  const places = [];
+  for (const at of positions(joined.text, UNKNOWN_FILE_MARKER)) {
+    const found = call.exec(joined.text.slice(Math.max(0, at - 120), at));
+    if (!found || !joined.text.slice(Math.max(0, at - 1200), at).includes(`${PICTURES_RULED_OUT}${found[1]}.type`)) continue;
+    // Only the text between the comma and the bracket is replaced.
+    places.push({ start: at + 1, end: at + UNKNOWN_FILE_MARKER.length - 1, file: found[1] });
+  }
+  if (places.length !== 1) return { ok: false, reason: `the place for added files was found ${places.length} times, not once` };
+  const { start, end, file } = places[0];
+  const text = `/^video\\/(?:mp4|webm|quicktime)$/i.test(${file}.type)?${file}.type.toLowerCase():"application/octet-stream"`;
+  return { ok: true, source: joined.change([{ start, end, text }]) };
+}
+
 /** The names of the changes, as the catalog spells them in "uiPatch". */
 export const PART_COSTS = 'costPrices';
 export const PART_DRAFTS = 'inputDrafts';
 export const PART_L10N = 'l10n';
+export const PART_VIDEOS = 'videoAttachments';
 /** The page of agy-plus in the settings. It belongs to no entry of the catalog. */
 export const PART_SETTINGS = 'settingsPage';
 
@@ -369,6 +402,7 @@ export const PART_SETTINGS = 'settingsPage';
  * @param {object} [options]
  * @param {object|null} [options.prices=null] Fill in the costs from this price table.
  * @param {boolean} [options.drafts=false]    Keep unsent drafts from the start of the page.
+ * @param {boolean} [options.videos=false]    Send videos that are added to a message as videos.
  * @param {object|null} [options.l10n=null]   Show the page in Chinese with this word list.
  * @param {{ api: string, version?: string|null }|null} [options.settings=null] Add the page of agy-plus to the settings.
  * @param {boolean} [options.check=true]     Parse the result before it is returned.
@@ -377,12 +411,13 @@ export const PART_SETTINGS = 'settingsPage';
  *          of them { ok, reason }. One change that cannot be made does not stop the others.
  *          `source` holds the changes that were made; it is the unchanged input when there are none.
  */
-export function patchMainJs(source, { check = true, prices = null, drafts = false, l10n = null, settings = null } = {}) {
+export function patchMainJs(source, { check = true, prices = null, drafts = false, videos = false, l10n = null, settings = null } = {}) {
   if (typeof source !== 'string') return { ok: false, source, reason: 'not a script', parts: {} };
   const steps = [];
   if (settings) steps.push([PART_SETTINGS, (text) => patchSettingsPage(text, settings)]);
   if (prices) steps.push([PART_COSTS, (text) => patchCostSummary(text, prices)]);
   if (drafts) steps.push([PART_DRAFTS, (text) => patchDraftCheck(text)]);
+  if (videos) steps.push([PART_VIDEOS, (text) => patchVideoAttachments(text)]);
   // The translator goes to the end, so it comes last.
   if (l10n) steps.push([PART_L10N, (text) => patchL10n(text, l10n)]);
 

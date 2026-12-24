@@ -11,7 +11,7 @@
 - **Runs locally with zero dependencies**: Binds strictly to `127.0.0.1`. It sends only two kinds of outside requests: the optional "Estimated costs" feature periodically fetches the public price list from `models.dev`, and "Check for updates" reads the newest version number from GitHub once a day (you can turn it off in Settings). Neither carries any of your data.
 - **Leaves the `agy` CLI untouched**: Identifies traffic by `User-Agent` so only desktop app requests are enhanced while CLI traffic passes through unchanged.
 
-Supports macOS and Windows (Windows 10 1809+, 64-bit), tested on Antigravity 2.43.0.
+Supports macOS and Windows (Windows 10 1809+, 64-bit), tested on Antigravity 2.43.1.
 
 > [!NOTE]
 > Experimental features are unreleased and may be unstable or stop working after client updates. Overriding server-supplied configuration may not comply with Google's Terms of Service — use at your own risk. This project is not affiliated with Google.
@@ -63,6 +63,7 @@ Curated experiment flags organized by category on the AGY Plus settings page:
 | | New dictation | Lets you restrict voice dictation to selected languages |
 | **Conversations** | Conversation groups | Lets you organize conversations into custom user-created groups |
 | | Keep unsent drafts | Preserves unsent text in the input box across app restarts |
+| | Send videos with the message | An mp4, webm or mov video (up to 20 MB) that you drop into the input box goes to Gemini with its sound; the client otherwise treats videos as unknown files, leaves them out and only gives the agent a path |
 | | Reorder queued messages | When two or more messages wait while the agent works, drag them or press `Alt+↑/↓` to change their order |
 | | Telemetry switch per conversation | Adds a per-conversation toggle to disable telemetry |
 | **Agents** | Memory across conversations | The agent notes your preferences and project facts on its own (Markdown files under `~/.gemini/antigravity/memory`) and brings them into new conversations; turn it off or manage it on the `General` settings page |
@@ -164,7 +165,7 @@ Antigravity ──HTTP───▶ agy-plus (127.0.0.1:47931) ──HTTPS──�
 ```
 
 - **Request forwarding (47931)**: The daemon injects `CLOUD_CODE_URL` into your login session (`launchctl setenv` on macOS; user environment variables + Explorer broadcast on Windows). Only configured experiment flags, model templates, and title-generation prompts are rewritten in transit; all other traffic (including chat streams) is piped straight through unchanged.
-- **In-memory UI injection (47933)**: Via `AGY_DEV_UI_URL`, the daemon reads the original UI bundle directly from the installed language server binary and adds the settings page, cost estimator, and localization scripts to `main.js` in memory (with "Keep unsent drafts" on, it also changes one check at startup), without modifying the app installation. If a client update changes one code shape, only that patch is skipped with a warning in Settings.
+- **In-memory UI injection (47933)**: Via `AGY_DEV_UI_URL`, the daemon reads the original UI bundle directly from the installed language server binary and adds the settings page, cost estimator, and localization scripts to `main.js` in memory (with "Keep unsent drafts" on, it also changes one check at startup; with "Send videos with the message" on, the type of one kind of attachment), without modifying the app installation. If a client update changes one code shape, only that patch is skipped with a warning in Settings.
 - **Local isolation & privacy**: All listeners bind strictly to `127.0.0.1`, upstream connections always verify HTTPS certificates, and logs never record headers or request/response bodies. The settings API verifies that callers belong to your own local user/desktop session and enforces `Host`, `Sec-Fetch-Site: same-origin`, and no-`Origin` checks to block other local users and browser pages.
 
 ---

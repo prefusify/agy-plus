@@ -33,7 +33,7 @@ import { createPeerCheck, isOurListener as realIsOurListener } from './peer.mjs'
 import { languageServerCandidates } from './platform.mjs';
 import { createPriceStore } from './prices.mjs';
 import { createSkillManager, isValidSkillName } from './skills.mjs';
-import { PART_COSTS, PART_DRAFTS, PART_L10N, PART_SETTINGS } from './uipatch.mjs';
+import { PART_COSTS, PART_DRAFTS, PART_L10N, PART_SETTINGS, PART_VIDEOS } from './uipatch.mjs';
 import { createUiServer } from './uiserver.mjs';
 import { createSelfUpdater } from './selfupdate.mjs';
 import { createUpdateChecker } from './update.mjs';
@@ -673,7 +673,7 @@ export async function startDaemon({
       warnings.push({ code: 'desktop-not-recognized', detail: unrecognized.agent || '?' });
     }
     if (pageError) warnings.push({ code: 'page-unavailable', detail: pageError });
-    for (const part of [PART_SETTINGS, PART_DRAFTS, PART_COSTS, PART_L10N]) {
+    for (const part of [PART_SETTINGS, PART_DRAFTS, PART_VIDEOS, PART_COSTS, PART_L10N]) {
       const made = lastScript?.parts?.[part];
       const wanted = part === PART_SETTINGS || pageFeatureOn(part);
       if (wanted && made && !made.ok) warnings.push({ code: 'page-not-changed', detail: made.reason || '' });
@@ -910,6 +910,7 @@ export async function startDaemon({
     getBundle,
     api,
     wantDrafts: () => pageFeatureOn(PART_DRAFTS),
+    wantVideos: () => pageFeatureOn(PART_VIDEOS),
     getPrices: () => (pricesOn() ? prices.table() : false),
     getL10n: () => (pageFeatureOn(PART_L10N) ? (dictionary ? { version: dictionary.version, data: dictionary.data } : null) : false),
     // The client can ask for its script while the first download of the prices still runs.

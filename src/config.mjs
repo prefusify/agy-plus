@@ -14,7 +14,7 @@ import { writeFileAtomic } from './run.mjs';
 export const DEFAULT_CONFIG = Object.freeze({
   enabled: true,
   flags: {},
-  features: { costPrices: false, uiChinese: false, chineseTitles: false, guidelinesOverride: false, slashCommandsOverride: false, progressNotes: false },
+  features: { costPrices: false, uiChinese: false, chineseTitles: false, guidelinesOverride: false, slashCommandsOverride: false, progressNotes: false, videoAttachments: false },
   templates: [],
   disabledSkills: [],
   pageLanguage: 'auto',
@@ -53,7 +53,7 @@ export function ensureDataDir() {
  * Features of agy-plus itself that no flag of the client stands for. They are kept apart
  * from `flags`, because everything in `flags` is sent to the client.
  */
-export const FEATURE_NAMES = Object.freeze(['costPrices', 'uiChinese', 'chineseTitles', 'guidelinesOverride', 'slashCommandsOverride', 'progressNotes']);
+export const FEATURE_NAMES = Object.freeze(['costPrices', 'uiChinese', 'chineseTitles', 'guidelinesOverride', 'slashCommandsOverride', 'progressNotes', 'videoAttachments']);
 
 /** The language of the AGY Plus page: `auto` follows the language of the system. */
 export const PAGE_LANGUAGES = Object.freeze(['auto', 'zh', 'en']);

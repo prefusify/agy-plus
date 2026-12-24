@@ -77,6 +77,16 @@ test('the drafts are kept from the start of the page while that is wanted', asyn
   assert.equal((await request({ port, path: '/main.js' })).body.toString('utf8'), fakePageScript());
 });
 
+test('added videos keep their type while that is wanted', async (t) => {
+  let want = true;
+  const { port, scripts } = await setup(t, { wantVideos: () => want });
+  const on = (await request({ port, path: '/main.js' })).body.toString('utf8');
+  assert.ok(on.includes('cP(r,/^video'));
+  assert.deepEqual(scripts.at(-1).parts, { videoAttachments: { ok: true, reason: null } });
+  want = false;
+  assert.equal((await request({ port, path: '/main.js' })).body.toString('utf8'), fakePageScript());
+});
+
 test('the page script is changed once, and the result is kept', async (t) => {
   const { port, scripts } = await setup(t, { script: costScript(), getPrices: () => PRICES });
   const first = await request({ port, path: '/main.js' });

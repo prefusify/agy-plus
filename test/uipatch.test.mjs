@@ -5,12 +5,14 @@ import {
   PART_COSTS,
   PART_DRAFTS,
   PART_L10N,
+  PART_VIDEOS,
   costRepricerFactory,
   isPriceTable,
   modelKey,
   patchCostSummary,
   patchDraftCheck,
   patchMainJs,
+  patchVideoAttachments,
 } from '../src/uipatch.mjs';
 import { fakePageScript } from './helpers.mjs';
 
@@ -435,6 +437,40 @@ test('from 2.43 the page asks for the flag of the drafts with a method', () => {
   assert.equal(patchDraftCheck('x=1,a.b.on("enable-input-draft-persistence")&&1;').source, 'x=1,!0&&1;');
 });
 
+// The end of the function that adds a file to the message, as on 2.43.1.
+const ATTACH_SCRIPT =
+  'async function add(r,a,cP){if(!["image/png","image/jpeg","image/gif","image/svg+xml","image/webp"].includes(r.type.toLowerCase())){' +
+  'if(r.size>20971520)throw Error("File size exceeds 20MB limit");a([await cP(r,"application/octet-stream")])}else a(["picture"])}';
+
+test('a video keeps its type when it is added to a message', async () => {
+  const result = patchVideoAttachments(ATTACH_SCRIPT);
+  assert.equal(result.ok, true, result.reason);
+  const { add } = run(result.source);
+  const typeOf = async (type, size = 1) => {
+    let added;
+    await add({ type, size }, ([item]) => (added = item), async (_file, mime) => mime);
+    return added;
+  };
+  assert.equal(await typeOf('video/mp4'), 'video/mp4');
+  assert.equal(await typeOf('Video/WebM'), 'video/webm');
+  assert.equal(await typeOf('video/quicktime'), 'video/quicktime');
+  // Every other file stays as it was, and so do the pictures and the size limit.
+  for (const type of ['', 'video/x-msvideo', 'video/mp4x', 'application/x-sqlite3']) assert.equal(await typeOf(type), 'application/octet-stream', type);
+  assert.equal(await typeOf('image/png'), 'picture');
+  await assert.rejects(typeOf('video/mp4', 20971521), /20MB/);
+
+  // Missing, or more than once: nothing is changed.
+  assert.match(patchVideoAttachments('var a=1;').reason, /added files was found 0 times/);
+  assert.match(patchVideoAttachments(ATTACH_SCRIPT + ATTACH_SCRIPT).reason, /found 2 times/);
+  // The same words without the check for pictures before them, or with one for another file.
+  assert.match(patchVideoAttachments('x=cP(r,"application/octet-stream")').reason, /found 0 times/);
+  assert.match(patchVideoAttachments(ATTACH_SCRIPT.replace('cP(r,', 'cP(q,')).reason, /found 0 times/);
+
+  const page = patchMainJs(ATTACH_SCRIPT, { videos: true });
+  assert.deepEqual(page.parts, { [PART_VIDEOS]: { ok: true, reason: null } });
+  assert.equal(page.source, result.source);
+});
+
 test('every place is found wherever the script breaks its lines', () => {
   const words = { exact: { Settings: '设置' }, patterns: [] };
   const source =
@@ -442,8 +478,8 @@ test('every place is found wherever the script breaks its lines', () => {
     'function cost(a,b){a.costSummary!==void 0&&(b.costSummary=a.costSummary)}' +
     'function menu(a){return window.electronNative?.showContextMenu?.(a)}' +
     'class Sender{constructor(){this.bridge=window.nativeNotifications}go(a){this.bridge.send(a)}}';
-  const options = { prices: TABLE, drafts: true, l10n: words, settings: { api: '/x/', version: '1' } };
-  const marks = ['{screen:"AGY Plus"}', '==="AGY Plus"?"block"', 'case "AGY Plus":return', '__agyPlusCost||', '!0&&B.dispatch', 'wrapContextMenu?.(', 'wrapNotificationSend?.('];
+  const options = { prices: TABLE, drafts: true, videos: true, l10n: words, settings: { api: '/x/', version: '1' } };
+  const marks = ['{screen:"AGY Plus"}', '==="AGY Plus"?"block"', 'case "AGY Plus":return', '__agyPlusCost||', '!0&&B.dispatch', 'cP(r,/^video', 'wrapContextMenu?.(', 'wrapNotificationSend?.('];
   const count = (text) => marks.map((mark) => text.replaceAll('\n', '').split(mark).length);
   const plain = patchMainJs(source, options);
   assert.equal(plain.ok, true, plain.reason);

@@ -63,6 +63,7 @@ export function bundleNameOf(pathname) {
  * @param {object} options
  * @param {() => object} options.getBundle        The page archive (see bundle.mjs). May throw.
  * @param {() => boolean} [options.wantDrafts]    Whether the page is to keep unsent drafts from its start.
+ * @param {() => boolean} [options.wantVideos]    Whether videos that are added to a message are to be sent as videos.
  * @param {() => ({ version: string, rows: object }|null|false)} [options.getPrices]
  *        The price table while the costs are to be filled in; null when that is on but there
  *        is no table yet; false when it is off.
@@ -82,6 +83,7 @@ export function bundleNameOf(pathname) {
 export function createUiServer({
   getBundle,
   wantDrafts = () => false,
+  wantVideos = () => false,
   getPrices = () => false,
   getL10n = () => false,
   api = null,
@@ -95,13 +97,14 @@ export function createUiServer({
 
   function mainJs(bundle) {
     const drafts = wantDrafts() === true;
+    const videos = wantVideos() === true;
     const prices = getPrices();
     const l10n = getL10n();
     // The page knows the version it came with: after an update it tells that Antigravity needs a restart.
     const settings = api ? { api: API_PREFIX, version: identity().version ?? null } : null;
-    if (!settings && !drafts && prices === false && l10n === false) return readBundleFile(bundle, 'main.js');
+    if (!settings && !drafts && !videos && prices === false && l10n === false) return readBundleFile(bundle, 'main.js');
     const version = (part) => (part ? part.version : part === null ? 'none' : 'off');
-    const wanted = `${settings ? 1 : 0}:${drafts ? 1 : 0}:${version(prices)}:${version(l10n)}`;
+    const wanted = `${settings ? 1 : 0}:${drafts ? 1 : 0}:${videos ? 1 : 0}:${version(prices)}:${version(l10n)}`;
     if (cache && cache.file === bundle.file && cache.size === bundle.size && cache.mtimeMs === bundle.mtimeMs && cache.wanted === wanted) {
       return cache.data;
     }
@@ -109,7 +112,7 @@ export function createUiServer({
     const original = readBundleFile(bundle, 'main.js');
     if (!original) return null;
     const text = original.toString('utf8');
-    const result = patchMainJs(text, { settings, drafts, prices: prices ? prices.rows : null, l10n: l10n ? l10n.data : null });
+    const result = patchMainJs(text, { settings, drafts, videos, prices: prices ? prices.rows : null, l10n: l10n ? l10n.data : null });
     const parts = { ...result.parts };
     if (prices === null) parts[PART_COSTS] = { ok: false, reason: 'there is no price list yet' };
     if (l10n === null) parts[PART_L10N] = { ok: false, reason: 'the word list cannot be read' };

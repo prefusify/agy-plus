@@ -155,6 +155,7 @@ export function fakePageScript({ settings = true } = {}) {
     'var x=Q.createElement("div");',
     'var bindings={cider:void 0,contextWindow:void 0};',
     'function boot(T,B){return Ek(T,"enable-input-draft-persistence")&&B.dispatch(1)}',
+    'function add(r,cP){return ["image/svg+xml","image/webp"].includes(r.type)?null:cP(r,"application/octet-stream")}',
     settings ? fakeSettingsScript() : '',
   ].join('');
 }
