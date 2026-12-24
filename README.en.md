@@ -71,6 +71,7 @@ Curated experiment flags organized by category on the AGY Plus settings page:
 | | Teamwork subagents not forced to Flash | Prevents `/teamwork` subagents from being forced onto Flash so they can match the main model |
 | | GitHub permissions per project | Lets you configure a GitHub token and scope allowed GitHub actions per project |
 | | Encourage interactive widgets | Prompts the agent to render interactive HTML widgets inline when a visual helps |
+| | Image generation in the main conversation | The main agent calls `generate_image` itself to make and edit images and sees the results, instead of handing the job to an image subagent; the images go into the context of the main conversation, so many of them take up more of it |
 | **Usage & Marketplace** | Token usage per reply | Adds a `$` button below each reply showing input, cache read, and output tokens |
 | | Plugin user counts | Shows active user counts on marketplace plugin cards |
 | | Add menu on the Plugins page | Adds an Add menu at the top right of the Plugins page, to upload a skill, add an MCP server or create a plugin directly |

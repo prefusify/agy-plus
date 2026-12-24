@@ -473,6 +473,23 @@
       }
     },
     {
+      "id": "main-image-generation",
+      "section": "agents",
+      "flags": [],
+      "flagsOff": [
+        "enable-image-generator-subagent"
+      ],
+      "tested": "2.43.1",
+      "title": {
+        "zh": "主对话直接画图",
+        "en": "Image generation in the main conversation"
+      },
+      "description": {
+        "zh": "主对话自己调用画图工具，能看到画好的图并接着改，不再交给图片子代理；画得多时会多占上下文。",
+        "en": "The main agent calls the image tool itself, so it sees each image and can go on editing it, instead of handing the job to an image subagent; many images take up more of the context."
+      }
+    },
+    {
       "id": "progress-notes",
       "section": "agents",
       "flags": [],
